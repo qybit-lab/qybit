@@ -16,7 +16,7 @@ permissions:
 jobs:
   static:
     name: 静态原型 (${{ matrix.target }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -49,7 +49,7 @@ jobs:
 
   measure:
     name: Xvfb 测量与截图
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: tools/gui-proto-linux

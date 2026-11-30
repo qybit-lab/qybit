@@ -16,12 +16,15 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# Linux 作业固定在 ubuntu-24.04，不用 ubuntu-latest：2026-11 起 ubuntu-latest 指向 26.04，那里没有
+# qemu-user-static 包、apt 索引带 amd64v3 变体（回环虚拟机按索引下载内核包得到 404），读屏核对也
+# 超时。换系统版本时逐项核对这些作业后再改。
 jobs:
   # 声明的最低 Rust 版本（Cargo.toml 的 rust-version，README“从源码构建”）：用该版本检查整个
   # 工作区能编译。`+1.88.0` 覆盖 rust-toolchain.toml 固定的开发版本。
   msrv:
     name: 最低 Rust 版本 (1.88)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.88.0 --profile minimal
@@ -33,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -87,7 +90,7 @@ jobs:
   # E4：按最近的版本 tag 的契约编译当时的 qy-ext-demo（代表仓库外插件），发现破坏性修改。
   compat:
     name: 接口兼容检查（上一个版本 tag）
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -105,7 +108,7 @@ jobs:
 
   no-std:
     name: no_std (thumbv7em-none-eabihf)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -136,7 +139,7 @@ jobs:
   # 中运行并按独立参考核对输出、统计栈高水位。这是指令集仿真，不是实机运行。
   mcu-demo:
     name: MCU 演示 (QEMU mps2-an386)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -561,7 +564,7 @@ jobs:
   # 构建下会欠载）。上传的程序按发布配置（dist：整体链接优化、去掉符号、不带调试断言与溢出检查）构建。
   linux-static:
     name: Linux 静态程序 (${{ matrix.target }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -623,7 +626,7 @@ jobs:
   # 执行动作（读屏支持）（LG2）；截图作为构件（scripts/gui-linux-check.sh）。
   gui-linux:
     name: Linux 图形界面（Xvfb，模拟设备）
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -659,7 +662,7 @@ jobs:
   # 与播放、逐字节回环。aarch64 虚拟机另经 32 位兼容层运行 armv7 程序。虚拟回环不证明真实 DAC。
   loopback-aloop:
     name: 回环 B 层 (QEMU ${{ matrix.arch }} + snd-aloop)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -727,7 +730,7 @@ jobs:
             fixtures: ""
             max_len: 4096
             extra: -len_control=0
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly-2026-10-12 --profile minimal
