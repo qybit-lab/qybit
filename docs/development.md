@@ -40,6 +40,8 @@ cargo build --target thumbv7em-none-eabihf -p qy-host-embedded
 (cd crates/qy-board && cargo build --release --target thumbv7em-none-eabihf --features stm32f411)   # 板级适配，按板选特性，只编译
 ```
 
+第三方许可声明：发布的程序静态链接了第三方 crate，它们的许可要求随二进制附上版权与许可文本。`scripts/third-party-licenses.py --target <目标三元组> --out THIRD_PARTY_LICENSES.txt` 按 `cargo tree -e normal,no-proc-macro` 列出 `qybit`、`qybit-gui` 在该目标上实际链接的 crate，并附上各自包内的许可证文件；CI 把它与 `LICENSE`、`NOTICE` 一起放进 Windows 与各架构 Linux 的构件。少数 crate 的包里没有许可证文件，脚本沿用同一仓库其他 crate 的文件，或取 `scripts/third-party/` 中存放的上游文件（见那里的 README）；仍找不到时以失败结束。
+
 最低 Rust 版本（`Cargo.toml` 的 `rust-version`）由 CI 的 `msrv` 作业核对：`cargo +1.88.0 check --locked --workspace --all-targets`。
 
 依赖的已知漏洞每周由 `verify.yml` 的 `audit` 作业扫描（`cargo-audit` 0.22.2，RustSec 公告库），本地在各工作区目录（根目录、`crates/qy-board`、`crates/qy-mcu-demo`、`tools/gui-proto-linux`、`fuzz`）运行 `cargo audit`。有漏洞即失败；“不再维护”“已撤回”只作为警告列出。

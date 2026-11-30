@@ -39,6 +39,8 @@ Linux 上普通用户需要属于 `audio` 组才能打开 `/dev/snd/` 下的设�
 - `qybit-windows`：`qybit.exe`（命令行）和 `qybit-gui.exe`（图形界面），单个可执行文件，不需要安装运行库；
 - `qybit-linux-<架构>`：`qybit` 和 `qybit-gui`，下载后 `chmod +x` 即可运行。
 
+每个构件都附有 `LICENSE`、`NOTICE` 与 `THIRD_PARTY_LICENSES.txt`（程序中链接的第三方 crate 及其许可证文本）。
+
 也可以从源码构建，见“从源码构建”。
 
 ## 命令行

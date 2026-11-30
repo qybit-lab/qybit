@@ -529,12 +529,20 @@ jobs:
           $p = Gui $rel $null $null @("`"$((Resolve-Path crates/qy-codec-wav/tests/fixtures/pcm16_stereo_44k.wav).Path)`"")
           Cmd $p 101; Start-Sleep -Seconds 3; Shot $p "11-真实WASAPI"
           Close $p
+      # 随程序分发的许可文件：本仓库的 LICENSE、NOTICE 与第三方 crate 的许可声明。
+      - name: 许可文件
+        run: |
+          python scripts/third-party-licenses.py --target x86_64-pc-windows-msvc --out target/release/THIRD_PARTY_LICENSES.txt
+          Copy-Item LICENSE, NOTICE target/release/
       - uses: actions/upload-artifact@v4
         with:
           name: qybit-windows
           path: |
             target/release/qybit-gui.exe
             target/release/qybit.exe
+            target/release/LICENSE
+            target/release/NOTICE
+            target/release/THIRD_PARTY_LICENSES.txt
             ${{ runner.temp }}/qybit-gui.png
       - uses: actions/upload-artifact@v4
         with:
@@ -570,6 +578,9 @@ jobs:
           cargo build --locked --release -p qybit -p qybit-gui --target ${{ matrix.target }}
           mkdir -p "$RUNNER_TEMP/out"
           cp target/${{ matrix.target }}/release/qybit target/${{ matrix.target }}/release/qybit-gui "$RUNNER_TEMP/out/"
+          # 随程序分发的许可文件：本仓库的 LICENSE、NOTICE 与第三方 crate 的许可声明。
+          cp LICENSE NOTICE "$RUNNER_TEMP/out/"
+          python3 scripts/third-party-licenses.py --target ${{ matrix.target }} --out "$RUNNER_TEMP/out/THIRD_PARTY_LICENSES.txt"
       - name: 核对为静态程序
         run: |
           for name in qybit qybit-gui; do
