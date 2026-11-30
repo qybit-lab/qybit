@@ -15,6 +15,10 @@
 - Linux：SIGTERM 与 SIGHUP 同 Ctrl+C 一样先停止播放并恢复设备硬件音量（此前进程被直接结束，音量停在播放时的值）。
 - FLAC：码流之后的数据（文件末尾的 ID3v1 标签、填充）不再使曲目以 `LostSync` 失败、播放列表停止；声明的总样本数已解满时正常结束并写明（[tasks/W2.md](tasks/W2.md)）。
 
+### 性能
+
+- 核心输入窗口不再在每次解码之后搬移：解码只前移读取起点，发出读取之前才把剩余数据移到窗口开头。曲目大于输入窗口时，桌面上经核心解码 WAV 快约 4 倍，FLAC 快 10–17%（[docs/r1-reliability.md](docs/r1-reliability.md) §6.6）。宿主看到的动作序列不变。
+
 ### 对外接口（只有新增，没有破坏性修改）
 
 - `qybit::run_args_os(&formats, &[OsString])`；`run_args(&[String])` 不变。
