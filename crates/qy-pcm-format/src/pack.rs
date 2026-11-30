@@ -278,7 +278,9 @@ pub fn pack_with<M: Fidelity>(
     match c {
         16 => pack_int::<2>(&job, out, dev.endian()),
         24 => pack_int::<3>(&job, out, dev.endian()),
-        _ => pack_int::<4>(&job, out, dev.endian()),
+        32 => pack_int::<4>(&job, out, dev.endian()),
+        // 整数设备格式的构造只接受 16 / 24 / 32 位容器；其他宽度不猜测，明确拒绝。
+        _ => Err(PackError::FormatMismatch),
     }?;
     Ok(frames)
 }
