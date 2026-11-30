@@ -199,6 +199,10 @@ fn placement_shift(placement: Placement, c: u32, v: u32, n: u32) -> u32 {
 
 /// 一个样本写入设备字节（pack 中唯一的数值运算；M2 T5 的 Kani 证明对象）。`s` 已检查在 N 位
 /// 有符号范围内，`shift` 来自 [`placement_shift`]，`dst` 为一个容器（C/8 字节）。
+///
+/// 总是内联：[`pack_int`] 按容器字节数单态化后，`dst` 的长度在编译期确定，字节序的分支在循环外
+/// 确定（编译器把它提到循环之外）。
+#[inline(always)]
 fn place_sample(s: i64, shift: u32, endian: Endian, dst: &mut [u8]) {
     let bytes = dst.len();
     // shift ≤ 31 且 s 在 N 位内，结果落在 C 位有符号范围内，不会溢出。
@@ -255,38 +259,68 @@ pub fn pack_with<M: Fidelity>(
     if let Some(t) = dev.dsd_transport() {
         return Ok(pack_dsd(src, dev, t, &map, out));
     }
-    let src_channels = usize::from(src.format.channels());
     let n = u32::from(src.format.bits());
     let v = u32::from(dev.valid_bits());
     let c = u32::from(dev.container_bits());
-    let bytes = (c / 8) as usize;
-    let align = usize::from(dev.block_align());
-    let channels = usize::from(dev.channels());
-    let frames = src.frames().min(out.len() / align);
-    let shift = placement_shift(dev.placement(), c, v, n);
-    let lo = -(1i64 << (n - 1));
-    let hi = (1i64 << (n - 1)) - 1;
-    for (f, (frame, dst_frame)) in src
+    let job = IntJob {
+        samples: src.samples,
+        src_channels: usize::from(src.format.channels()),
+        map: &map[..usize::from(dev.channels())],
+        align: usize::from(dev.block_align()),
+        shift: placement_shift(dev.placement(), c, v, n),
+        lo: -(1i64 << (n - 1)),
+        hi: (1i64 << (n - 1)) - 1,
+    };
+    let frames = src.frames().min(out.len() / job.align);
+    let out = &mut out[..frames * job.align];
+    // 按容器字节数单态化内层循环：容器长度不定时逐样本的运行时分派曾占 pack 的大部分时间
+    // （桌面上约 7 ns/样本，单态化后约 1.1–1.4 ns）。字节序也单态化不再更快，只增加代码。
+    match c {
+        16 => pack_int::<2>(&job, out, dev.endian()),
+        24 => pack_int::<3>(&job, out, dev.endian()),
+        _ => pack_int::<4>(&job, out, dev.endian()),
+    }?;
+    Ok(frames)
+}
+
+/// 整数 pack 一次调用的参数（与容器字节数、字节序无关的部分）。
+struct IntJob<'a> {
+    samples: &'a [i32],
+    src_channels: usize,
+    /// 设备第 j 个声道取源的哪个声道（长度为设备声道数）。
+    map: &'a [u8],
+    align: usize,
+    shift: u32,
+    /// 源 N 位有符号范围。
+    lo: i64,
+    hi: i64,
+}
+
+/// 整数样本按设备声道顺序写入 `out`（整帧，帧数由调用方按容量截好）。`B` 为容器字节数；每个样本
+/// 仍逐一检查在 N 位范围内，再经 [`place_sample`] 写出，结果与逐样本分派时逐字节相同。
+fn pack_int<const B: usize>(
+    job: &IntJob<'_>,
+    out: &mut [u8],
+    endian: Endian,
+) -> Result<(), PackError> {
+    for (f, (frame, dst_frame)) in job
         .samples
-        .chunks_exact(src_channels)
-        .zip(out[..frames * align].chunks_exact_mut(align))
+        .chunks_exact(job.src_channels)
+        .zip(out.chunks_exact_mut(job.align))
         .enumerate()
     {
-        for (&from, dst) in map[..channels]
-            .iter()
-            .zip(dst_frame.chunks_exact_mut(bytes))
-        {
+        for (&from, dst) in job.map.iter().zip(dst_frame.chunks_exact_mut(B)) {
             let from = usize::from(from);
             let s = i64::from(frame[from]);
-            if s < lo || s > hi {
+            if s < job.lo || s > job.hi {
                 return Err(PackError::SampleOutOfRange {
-                    index: f * src_channels + from,
+                    index: f * job.src_channels + from,
                 });
             }
-            place_sample(s, shift, dev.endian(), dst);
+            place_sample(s, job.shift, endian, dst);
         }
     }
-    Ok(frames)
+    Ok(())
 }
 
 /// 浮点按位复制（F3）：每个样本的位模式按设备字节序写出，设备第 j 个声道取 `map[j]`。
