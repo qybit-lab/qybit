@@ -1,6 +1,6 @@
 //! ALSA PCM 的最小操作集合（语义与 alsa-lib 同名函数一一对应），真实实现为内核直连的
 //! `linux::KernelPcm`（另有可选的 alsa-lib 实现 `linux::alsalib`），测试用假实现见
-//! [`crate::testing`]。错误一律为调用名（内核 ioctl 或 alsa-lib 函数）与正 errno。
+//! `testing` 模块（`test-support` 特性）。错误一律为调用名（内核 ioctl 或 alsa-lib 函数）与正 errno。
 
 use std::fmt;
 

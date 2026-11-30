@@ -10,7 +10,8 @@
 //!   每周期消费随机帧数（允许部分消费、不补零），数据不足时只记录欠载，不假设补零。
 //!
 //! 预填、换格式排空、结束/失败排空、背压、暂停与切歌都由引擎决定；本模块只执行引擎的
-//! [`HostAction`] 并回报 [`HostEvent`]。设备复用策略为 [`ReusePolicy::Identical`]：每首曲目都
+//! [`HostAction`] 并回报 [`HostEvent`]。设备复用策略为
+//! [`ReusePolicy::Identical`](qy_core::engine::ReusePolicy::Identical)：每首曲目都
 //! 选择 V ≥ N 中最小的设备格式（专门覆盖换格式路径）。停止/重启/切歌后旧代次的读取完成不
 //! 写入输入窗口，交给核心拒绝并计数。
 

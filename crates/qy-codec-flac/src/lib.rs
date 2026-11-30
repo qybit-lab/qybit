@@ -11,7 +11,7 @@
 //!
 //! 容量只来自宿主配置（[`Capacity`]），不依据码流头部动态决定；切片不足时构造返回
 //! [`InitError::CapacityExceeded`]。桌面宿主启动时 `vec![0; n]` → boxed slice → `Box::leak`
-//! 一次；MCU 用 `static_cell::ConstStaticCell` 的 `try_take`（特性 `static-cell`，见 [`mcu`]）。
+//! 一次；MCU 用 `static_cell::ConstStaticCell` 的 `try_take`（特性 `static-cell`，见 `mcu` 模块）。
 //! 停止、换曲与重置复用同一套缓冲。
 //!
 //! 帧解析见 `frame` 模块（M1 T2）。

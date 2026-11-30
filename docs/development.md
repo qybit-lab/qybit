@@ -30,6 +30,7 @@
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace   # API 文档无断链
 cargo build --target thumbv7em-none-eabihf -p qy-core -p qy-codec-wav -p qy-pcm-format -p qy-codec-flac -p qy-codec-auto
 cargo build --target thumbv7em-none-eabihf -p qy-codec-flac --features static-cell
 cargo test -p qy-codec-flac --features test-metrics   # 含整帧重试复杂度测试

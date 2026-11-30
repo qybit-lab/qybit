@@ -45,6 +45,12 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p qy-core -p qy-codec-wav -p qy-codec-flac -p qy-codec-aiff -p qy-codec-auto -p qy-pcm-format -p qy-host-sim -p qy-player -p qy-ui -p qy-host-alsa -p qy-host-embedded -p qy-gen-fixtures -p qy-fat-image -p qy-bench -p qy-testkit -p qy-ext-demo --all-targets -- -D warnings
       - run: cargo clippy --locked -p qy-player --features test-support --all-targets -- -D warnings
+      # API 文档：断链、链到私有项等按错误处理（插件作者依赖这些文档）。Windows 专用的模块在 Windows
+      # 作业中不另查。
+      - if: runner.os == 'Linux'
+        run: cargo doc --locked --no-deps --workspace
+        env:
+          RUSTDOCFLAGS: -D warnings
       # A1：alsa-lib 后端只在可选特性下编译（发布版直接使用内核接口）。
       - if: runner.os == 'Linux'
         run: cargo clippy --locked -p qy-host-alsa --features alsa-lib --all-targets -- -D warnings
