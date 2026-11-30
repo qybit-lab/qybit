@@ -95,3 +95,14 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+
+# 发布用的构建配置（CI 的发布构件）：在 release 之上做整体链接优化、去掉符号，程序更小更快。
+# 显式关闭调试断言与溢出检查：CI 中跑测试的作业用环境变量为 release 打开这两项，发布的程序
+# 不应随之带上。`cargo build --profile dist`，产物在 target/<目标>/dist/。
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+debug-assertions = false
+overflow-checks = false

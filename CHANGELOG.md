@@ -19,6 +19,8 @@
 
 - 发布构件附上 `LICENSE`、`NOTICE` 与 `THIRD_PARTY_LICENSES.txt`：程序静态链接的第三方 crate（Linux 约 120 个、Windows 10 个）及其许可证文本，由 `scripts/third-party-licenses.py` 生成。此前构件只有程序本身，未附第三方 crate 的许可要求的版权与许可声明。
 
+- 发布的程序改用新的 `dist` 构建配置：整体链接优化、去掉符号（x86_64 musl 静态程序：`qybit` 1.48 → 1.02 MB，`qybit-gui` 11.91 → 7.20 MB），并显式关闭调试断言与溢出检查。此前 CI 为测试打开的这两项（`CARGO_PROFILE_RELEASE_*` 环境变量）也作用到了同一作业上传的 Linux 程序。
+
 ### 性能
 
 - 核心输入窗口不再在每次解码之后搬移：解码只前移读取起点，发出读取之前才把剩余数据移到窗口开头。曲目大于输入窗口时，桌面上经核心解码 WAV 快约 4 倍，FLAC 快 10–17%（[docs/r1-reliability.md](docs/r1-reliability.md) §6.6）。宿主看到的动作序列不变。
