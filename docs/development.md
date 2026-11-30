@@ -30,6 +30,7 @@
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace   # API 文档无断链
 cargo build --target thumbv7em-none-eabihf -p qy-core -p qy-codec-wav -p qy-pcm-format -p qy-codec-flac -p qy-codec-auto
 cargo build --target thumbv7em-none-eabihf -p qy-codec-flac --features static-cell
 cargo test -p qy-codec-flac --features test-metrics   # 含整帧重试复杂度测试
@@ -39,6 +40,8 @@ cargo build --target thumbv7em-none-eabihf -p qy-codec-auto --no-default-feature
 cargo build --target thumbv7em-none-eabihf -p qy-host-embedded
 (cd crates/qy-board && cargo build --release --target thumbv7em-none-eabihf --features stm32f411)   # 板级适配，按板选特性，只编译
 ```
+
+第三方许可声明：发布的程序静态链接了第三方 crate，它们的许可要求随二进制附上版权与许可文本。`scripts/third-party-licenses.py --target <目标三元组> --out THIRD_PARTY_LICENSES.txt` 按 `cargo tree -e normal,no-proc-macro` 列出 `qybit`、`qybit-gui` 在该目标上实际链接的 crate，并附上各自包内的许可证文件；CI 把它与 `LICENSE`、`NOTICE` 一起放进 Windows 与各架构 Linux 的构件。少数 crate 的包里没有许可证文件，脚本沿用同一仓库其他 crate 的文件，或取 `scripts/third-party/` 中存放的上游文件（见那里的 README）；仍找不到时以失败结束。
 
 最低 Rust 版本（`Cargo.toml` 的 `rust-version`）由 CI 的 `msrv` 作业核对：`cargo +1.88.0 check --locked --workspace --all-targets`。
 

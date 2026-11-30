@@ -15,6 +15,17 @@
 - Linux：SIGTERM 与 SIGHUP 同 Ctrl+C 一样先停止播放并恢复设备硬件音量（此前进程被直接结束，音量停在播放时的值）。
 - FLAC：码流之后的数据（文件末尾的 ID3v1 标签、填充）不再使曲目以 `LostSync` 失败、播放列表停止；声明的总样本数已解满时正常结束并写明（[tasks/W2.md](tasks/W2.md)）。
 
+### 发布
+
+- 发布构件附上 `LICENSE`、`NOTICE` 与 `THIRD_PARTY_LICENSES.txt`：程序静态链接的第三方 crate（Linux 约 120 个、Windows 10 个）及其许可证文本，由 `scripts/third-party-licenses.py` 生成。此前构件只有程序本身，未附第三方 crate 的许可要求的版权与许可声明。
+
+- 发布的程序改用新的 `dist` 构建配置：整体链接优化、去掉符号（x86_64 musl 静态程序：`qybit` 1.48 → 1.02 MB，`qybit-gui` 11.91 → 7.20 MB），并显式关闭调试断言与溢出检查。此前 CI 为测试打开的这两项（`CARGO_PROFILE_RELEASE_*` 环境变量）也作用到了同一作业上传的 Linux 程序。
+
+### 性能
+
+- 核心输入窗口不再在每次解码之后搬移：解码只前移读取起点，发出读取之前才把剩余数据移到窗口开头。曲目大于输入窗口时，桌面上经核心解码 WAV 快约 4 倍，FLAC 快 10–17%（[docs/r1-reliability.md](docs/r1-reliability.md) §6.6）。宿主看到的动作序列不变。
+- pack 的整数内层循环按容器字节数单态化：桌面上从约 7 ns/样本降到 1.1–1.4 ns/样本，输出逐字节不变；MCU 演示代码段增加约 0.9–1.3 KB（[docs/r1-reliability.md](docs/r1-reliability.md) §6.7）。
+
 ### 对外接口（只有新增，没有破坏性修改）
 
 - `qybit::run_args_os(&formats, &[OsString])`；`run_args(&[String])` 不变。

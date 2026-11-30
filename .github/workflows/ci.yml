@@ -16,12 +16,15 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# Linux 作业固定在 ubuntu-24.04，不用 ubuntu-latest：2026-11 起 ubuntu-latest 指向 26.04，那里没有
+# qemu-user-static 包、apt 索引带 amd64v3 变体（回环虚拟机按索引下载内核包得到 404），读屏核对也
+# 超时。换系统版本时逐项核对这些作业后再改。
 jobs:
   # 声明的最低 Rust 版本（Cargo.toml 的 rust-version，README“从源码构建”）：用该版本检查整个
   # 工作区能编译。`+1.88.0` 覆盖 rust-toolchain.toml 固定的开发版本。
   msrv:
     name: 最低 Rust 版本 (1.88)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.88.0 --profile minimal
@@ -33,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-24.04, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -45,6 +48,12 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked -p qy-core -p qy-codec-wav -p qy-codec-flac -p qy-codec-aiff -p qy-codec-auto -p qy-pcm-format -p qy-host-sim -p qy-player -p qy-ui -p qy-host-alsa -p qy-host-embedded -p qy-gen-fixtures -p qy-fat-image -p qy-bench -p qy-testkit -p qy-ext-demo --all-targets -- -D warnings
       - run: cargo clippy --locked -p qy-player --features test-support --all-targets -- -D warnings
+      # API 文档：断链、链到私有项等按错误处理（插件作者依赖这些文档）。Windows 专用的模块在 Windows
+      # 作业中不另查。
+      - if: runner.os == 'Linux'
+        run: cargo doc --locked --no-deps --workspace
+        env:
+          RUSTDOCFLAGS: -D warnings
       # A1：alsa-lib 后端只在可选特性下编译（发布版直接使用内核接口）。
       - if: runner.os == 'Linux'
         run: cargo clippy --locked -p qy-host-alsa --features alsa-lib --all-targets -- -D warnings
@@ -81,7 +90,7 @@ jobs:
   # E4：按最近的版本 tag 的契约编译当时的 qy-ext-demo（代表仓库外插件），发现破坏性修改。
   compat:
     name: 接口兼容检查（上一个版本 tag）
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -99,7 +108,7 @@ jobs:
 
   no-std:
     name: no_std (thumbv7em-none-eabihf)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -130,7 +139,7 @@ jobs:
   # 中运行并按独立参考核对输出、统计栈高水位。这是指令集仿真，不是实机运行。
   mcu-demo:
     name: MCU 演示 (QEMU mps2-an386)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -187,7 +196,7 @@ jobs:
       - run: cargo build --locked -p qy-ext-demo --features gui --bins
       - run: cargo test --locked -p qy-host-wasapi -p qybit -p qybit-gui
 
-  # GUI（tasks/GUI.md）：release 构建 Windows 原生控件前端，带夹具启动、截图核对显示，测空闲 CPU，
+  # GUI（tasks/GUI.md）：按发布配置（dist）构建 Windows 原生控件前端，带夹具启动、截图核对显示，测空闲 CPU，
   # 按正常关闭（WM_CLOSE）退出以核对后台线程结束；上传 exe。runner 没有音频设备，不播放。
   gui-windows:
     name: GUI (Windows 原生)
@@ -198,13 +207,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
-      - run: cargo build --locked --release -p qybit-gui -p qybit
+      - run: cargo build --locked --profile dist -p qybit-gui -p qybit
       # GUI T4：导入的 DLL（应只有系统组件）、子系统与最低系统版本、大小。
       - name: 发布产物的依赖与系统要求
         run: |
           $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -property installationPath
           $dumpbin = (Get-ChildItem "$vs/VC/Tools/MSVC/*/bin/Hostx64/x64/dumpbin.exe" | Select-Object -First 1).FullName
-          foreach ($exe in @("target/release/qybit-gui.exe", "target/release/qybit.exe")) {
+          foreach ($exe in @("target/dist/qybit-gui.exe", "target/dist/qybit.exe")) {
             $size = (Get-Item $exe).Length / 1MB
             Write-Output ("===== {0}：{1:N2} MiB" -f $exe, $size)
             & $dumpbin /nologo /dependents $exe | Select-String "\.dll" | ForEach-Object { Write-Output "  导入 $($_.Line.Trim())" }
@@ -213,7 +222,7 @@ jobs:
       - name: 启动、截图、空闲 CPU 与正常关闭
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          $exe = (Resolve-Path target/release/qybit-gui.exe).Path
+          $exe = (Resolve-Path target/dist/qybit-gui.exe).Path
           $files = @(
             "crates/qy-codec-wav/tests/fixtures/pcm16_stereo_44k.wav",
             "crates/qy-codec-flac/tests/fixtures/cli_16_3ch_48k.flac",
@@ -356,7 +365,7 @@ jobs:
             if (-not $p.WaitForExit(10000)) { Write-Output "关闭后 10 秒未退出"; Stop-Process -Id $p.Id -Force; exit 1 }
           }
           $sim = (Resolve-Path target/sim/release/qybit-gui.exe).Path
-          $rel = (Resolve-Path target/release/qybit-gui.exe).Path
+          $rel = (Resolve-Path target/dist/qybit-gui.exe).Path
           # 101 播放/暂停，102 停止，104 下一首；203 单声道复制复选框（BM_CLICK 0x00F5）。
           $p = Gui $sim "ok" "stereo44,hires96" $fixtures
           Shot $p "01-就绪"
@@ -529,12 +538,20 @@ jobs:
           $p = Gui $rel $null $null @("`"$((Resolve-Path crates/qy-codec-wav/tests/fixtures/pcm16_stereo_44k.wav).Path)`"")
           Cmd $p 101; Start-Sleep -Seconds 3; Shot $p "11-真实WASAPI"
           Close $p
+      # 随程序分发的许可文件：本仓库的 LICENSE、NOTICE 与第三方 crate 的许可声明。
+      - name: 许可文件
+        run: |
+          python scripts/third-party-licenses.py --target x86_64-pc-windows-msvc --out target/dist/THIRD_PARTY_LICENSES.txt
+          Copy-Item LICENSE, NOTICE target/dist/
       - uses: actions/upload-artifact@v4
         with:
           name: qybit-windows
           path: |
-            target/release/qybit-gui.exe
-            target/release/qybit.exe
+            target/dist/qybit-gui.exe
+            target/dist/qybit.exe
+            target/dist/LICENSE
+            target/dist/NOTICE
+            target/dist/THIRD_PARTY_LICENSES.txt
             ${{ runner.temp }}/qybit-gui.png
       - uses: actions/upload-artifact@v4
         with:
@@ -544,10 +561,10 @@ jobs:
   # A1：Linux 版按架构编译为完全静态的 musl 程序（.cargo/config.toml：rust-lld + musl 自带启动文件），
   # 核对 ELF 没有解释器与动态库依赖；其他架构在 qemu-user 下运行单元测试与 qybit --version（不涉及
   # 声卡）。测试用 release 构建并保留溢出检查与 debug 断言（仿真较慢，按真实时间消费的假设备在 debug
-  # 构建下会欠载）。程序作为构件上传。
+  # 构建下会欠载）。上传的程序按发布配置（dist：整体链接优化、去掉符号、不带调试断言与溢出检查）构建。
   linux-static:
     name: Linux 静态程序 (${{ matrix.target }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -557,6 +574,7 @@ jobs:
           - { target: armv7-unknown-linux-musleabihf, arch: armv7, runner: qemu-arm-static }
           - { target: loongarch64-unknown-linux-musl, arch: loongarch64, runner: qemu-loongarch64-static }
           - { target: riscv64gc-unknown-linux-musl, arch: riscv64, runner: qemu-riscv64-static }
+    # 只作用于下面的测试（release 配置）；发布的程序用 dist 配置构建，显式关闭这两项（Cargo.toml）。
     env:
       CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: "true"
       CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: "true"
@@ -567,20 +585,23 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y qemu-user-static
       - name: 构建
         run: |
-          cargo build --locked --release -p qybit -p qybit-gui --target ${{ matrix.target }}
+          cargo build --locked --profile dist -p qybit -p qybit-gui --target ${{ matrix.target }}
           mkdir -p "$RUNNER_TEMP/out"
-          cp target/${{ matrix.target }}/release/qybit target/${{ matrix.target }}/release/qybit-gui "$RUNNER_TEMP/out/"
+          cp target/${{ matrix.target }}/dist/qybit target/${{ matrix.target }}/dist/qybit-gui "$RUNNER_TEMP/out/"
+          # 随程序分发的许可文件：本仓库的 LICENSE、NOTICE 与第三方 crate 的许可声明。
+          cp LICENSE NOTICE "$RUNNER_TEMP/out/"
+          python3 scripts/third-party-licenses.py --target ${{ matrix.target }} --out "$RUNNER_TEMP/out/THIRD_PARTY_LICENSES.txt"
       - name: 核对为静态程序
         run: |
           for name in qybit qybit-gui; do
-            f=target/${{ matrix.target }}/release/$name
+            f=target/${{ matrix.target }}/dist/$name
             file "$f"
             if readelf -lW "$f" | grep -q INTERP; then echo "::error::$name 有程序解释器（动态链接）"; exit 1; fi
             if readelf -dW "$f" | grep -q NEEDED; then echo "::error::$name 依赖动态库"; readelf -dW "$f"; exit 1; fi
             echo "${{ matrix.target }} $name：$(stat -c %s "$f") 字节，无解释器、无动态库依赖" >> "$GITHUB_STEP_SUMMARY"
           done
       - name: 运行 qybit --version
-        run: ${{ matrix.runner }} target/${{ matrix.target }}/release/qybit --version
+        run: ${{ matrix.runner }} target/${{ matrix.target }}/dist/qybit --version
       - name: 单元测试
         run: |
           if [ -n "${{ matrix.runner }}" ]; then
@@ -605,7 +626,7 @@ jobs:
   # 执行动作（读屏支持）（LG2）；截图作为构件（scripts/gui-linux-check.sh）。
   gui-linux:
     name: Linux 图形界面（Xvfb，模拟设备）
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -641,7 +662,7 @@ jobs:
   # 与播放、逐字节回环。aarch64 虚拟机另经 32 位兼容层运行 armv7 程序。虚拟回环不证明真实 DAC。
   loopback-aloop:
     name: 回环 B 层 (QEMU ${{ matrix.arch }} + snd-aloop)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -709,7 +730,7 @@ jobs:
             fixtures: ""
             max_len: 4096
             extra: -len_control=0
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install nightly-2026-10-12 --profile minimal

@@ -463,6 +463,9 @@ enum State {
 /// sans-IO 播放核心。
 pub struct Core<D: Decoder> {
     input: &'static mut [u8],
+    /// 输入窗口中尚未交给解码器消耗的数据：`input[start..filled]`。解码器消耗的字节只前移
+    /// `start`，到需要读取新数据时才把剩余数据移到窗口开头（[`Core::compact`]）。
+    start: usize,
     filled: usize,
     decoder: D,
     generation: Generation,
@@ -504,6 +507,7 @@ impl<D: Decoder> Core<D> {
         }
         Ok(Self {
             input,
+            start: 0,
             filled: 0,
             decoder,
             generation: Generation(0),
@@ -638,6 +642,7 @@ impl<D: Decoder> Core<D> {
 
     fn reset_generation(&mut self) {
         self.generation = Generation(self.generation.0.wrapping_add(1));
+        self.start = 0;
         self.filled = 0;
         self.source_eof = false;
         self.source_open = false;
@@ -730,11 +735,21 @@ impl<D: Decoder> Core<D> {
                     });
                 }
                 State::Run => {
-                    let before = (self.discard, self.filled, self.decoder.pcm().len());
+                    let before = (
+                        self.discard,
+                        self.start,
+                        self.filled,
+                        self.decoder.pcm().len(),
+                    );
                     if let Some(action) = self.step() {
                         return Some(action);
                     }
-                    let after = (self.discard, self.filled, self.decoder.pcm().len());
+                    let after = (
+                        self.discard,
+                        self.start,
+                        self.filled,
+                        self.decoder.pcm().len(),
+                    );
                     if before.0 > 0 && after != before && self.state == State::Run {
                         budget += 1;
                     }
@@ -751,7 +766,7 @@ impl<D: Decoder> Core<D> {
         }
         let progress = match self
             .decoder
-            .decode(&self.input[..self.filled], self.source_eof)
+            .decode(&self.input[self.start..self.filled], self.source_eof)
         {
             Ok(p) => p,
             Err(e) => {
@@ -759,9 +774,13 @@ impl<D: Decoder> Core<D> {
                 return None;
             }
         };
-        let consumed = progress.consumed.min(self.filled);
-        self.input.copy_within(consumed..self.filled, 0);
-        self.filled -= consumed;
+        let consumed = progress.consumed.min(self.filled - self.start);
+        self.start += consumed;
+        if self.start == self.filled {
+            // 全部消耗：窗口直接回到空，不必搬移。
+            self.start = 0;
+            self.filled = 0;
+        }
         // E5：定位落在目标之前时，解码器给出的预滚帧数一并丢弃。
         let preroll = self.decoder.take_preroll();
         if preroll > 0 {
@@ -819,6 +838,7 @@ impl<D: Decoder> Core<D> {
         match progress.status {
             Status::Frames(_) | Status::NeedOutput => self.output_or_configure(),
             Status::NeedInput => {
+                self.compact();
                 let max = self.input.len() - self.filled;
                 if self.source_eof || max == 0 {
                     // 解码器契约：EOF 时不返回 NeedInput；窗口满仍缺输入为容量不足。
@@ -844,9 +864,22 @@ impl<D: Decoder> Core<D> {
     /// 丢弃窗口中旧位置的数据与 EOF 状态，请宿主把读取位置移到 `offset`。`parse`：解码需要的跳转
     /// （E6），失败时曲目失败；否则为用户定位的跳转，失败时改为顺序解码。
     fn jump(&mut self, offset: u64, parse: bool) {
+        self.start = 0;
         self.filled = 0;
         self.source_eof = false;
         self.state = State::Seek { offset, parse };
+    }
+
+    /// 把尚未消耗的数据移到窗口开头，腾出窗口末尾给下一次读取。只在发出读取之前调用：每次解码
+    /// 之后都搬移会使窗口装满时每解一帧就前移整个窗口（1 MiB 窗口、约 9 KB 的 FLAC 帧时，搬移量约
+    /// 为数据量的百倍）；读取之前才搬移，搬的只是解码器还不能处理的尾部（不足一个解码单元），总
+    /// 搬移量不超过数据量。宿主看到的读取（时机与 `max`）与每次都搬移时相同。
+    fn compact(&mut self) {
+        if self.start > 0 {
+            self.input.copy_within(self.start..self.filled, 0);
+            self.filled -= self.start;
+            self.start = 0;
+        }
     }
 
     fn output_or_configure(&mut self) -> Option<Action> {

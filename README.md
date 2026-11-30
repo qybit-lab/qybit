@@ -39,6 +39,8 @@ Linux 上普通用户需要属于 `audio` 组才能打开 `/dev/snd/` 下的设�
 - `qybit-windows`：`qybit.exe`（命令行）和 `qybit-gui.exe`（图形界面），单个可执行文件，不需要安装运行库；
 - `qybit-linux-<架构>`：`qybit` 和 `qybit-gui`，下载后 `chmod +x` 即可运行。
 
+每个构件都附有 `LICENSE`、`NOTICE` 与 `THIRD_PARTY_LICENSES.txt`（程序中链接的第三方 crate 及其许可证文本）。
+
 也可以从源码构建，见“从源码构建”。
 
 ## 命令行
@@ -136,11 +138,13 @@ qy-player = { git = "https://github.com/qybit-lab/qybit", tag = "v0.1.0" }
 cargo build --release -p qybit -p qybit-gui
 ```
 
+发布的程序用 `dist` 配置构建（在 release 之上做整体链接优化并去掉符号，程序约小三分之一，编译更慢）：`cargo build --profile dist -p qybit -p qybit-gui`，产物在 `target/dist/`（指定 `--target` 时在 `target/<目标>/dist/`）。
+
 Linux 静态程序：
 
 ```
 rustup target add x86_64-unknown-linux-musl
-cargo build --release -p qybit -p qybit-gui --target x86_64-unknown-linux-musl
+cargo build --profile dist -p qybit -p qybit-gui --target x86_64-unknown-linux-musl
 ```
 
 其他架构把目标换成 `aarch64-unknown-linux-musl`、`armv7-unknown-linux-musleabihf`、`loongarch64-unknown-linux-musl` 或 `riscv64gc-unknown-linux-musl`。链接使用工具链自带的 `rust-lld`，不需要交叉编译的 C 工具链。不需要读屏支持时，可以加 `--no-default-features` 构建 `qybit-gui`，程序约小 5.6 MB。

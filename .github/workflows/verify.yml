@@ -19,7 +19,7 @@ jobs:
   # “已撤回”只作为警告列出。工具版本锁定。
   audit:
     name: 依赖漏洞扫描
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -36,7 +36,7 @@ jobs:
   # Kani：pack 单样本放置、CRC-8/16、WAV 与 FLAC 头部、AIFF 80 位采样率。证明失败即作业失败。
   kani:
     name: Kani 证明
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
@@ -53,7 +53,7 @@ jobs:
   # 因此存活不使作业失败；新的存活项按文档的流程逐个处理（补测试或说明为等价）。
   mutants:
     name: 变异测试 (${{ matrix.name }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 300
     strategy:
       fail-fast: false
