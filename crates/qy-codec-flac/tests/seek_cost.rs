@@ -53,6 +53,7 @@ struct Seek {
 
 /// 像核心的输入窗口那样给解码器输入：窗口中是文件从 `base` 起的 `have` 个字节；解码器缺输入时
 /// 多读 `chunk` 个字节（`usize::MAX` 为一次读到文件末尾），读到文件末尾才是 `eof`；跳转时清空。
+/// 与核心相同：窗口装满（桌面配置档的输入窗口）仍缺输入是错误。
 struct Feed<'a> {
     file: &'a [u8],
     chunk: usize,
@@ -148,6 +149,10 @@ fn seek(d: &mut FlacDecoder, file: &[u8], chunk: usize, target: u64, source: &[i
             Status::End => panic!("定位到 {target}：没有送出样本就结束"),
             Status::NeedInput => {
                 assert!(!eof, "定位到 {target}：源已结束仍要输入");
+                assert!(
+                    feed.have < Capacity::DESKTOP.input_window,
+                    "定位到 {target}（每次读 {chunk} 字节）：输入窗口已满仍缺输入"
+                );
                 feed.grow();
             }
             Status::NeedOutput => {}
@@ -362,8 +367,9 @@ fn seek_preconditions() {
     let mut table = with_table(&f, 10 * u64::from(RATE), false);
     set_total(&mut table, 0);
     assert!(seek_result(&table, total / 2).is_ok());
-    // 不能二分：读表一次、到目标之前最近的点一次，之后从那里顺序解码（实测 2 次）。
-    let r = seek(&mut decoder(), &table, 3000, total / 2, &s);
+    // 不能二分：读表一次、到目标之前最近的点一次，之后从那里顺序解码（实测 2 次）。目标取在两点
+    // 之间，离前一点 5 秒（超过“离目标 1 秒以内”的顺序解码条件，否则二分也会在这里停下）。
+    let r = seek(&mut decoder(), &table, 3000, 25 * u64::from(RATE) + 777, &s);
     assert!(r.jumps <= 2, "跳转 {} 次", r.jumps);
 
     // 固定块策略，但声明的最小块与最大块不同（块大小不一）：帧号乘块大小不是样本号。
