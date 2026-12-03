@@ -265,8 +265,8 @@ fn uniform_bitrate() {
     let t = with_table(&f, 10 * u64::from(RATE), false);
     let (max, mean, landing) = run("均匀，定位表每 10 秒", &t, &s);
     assert!(max <= 3, "最多跳转 {max} 次");
-    // 目标前后都有点时读表一次、落点一次；最后一个点之后的目标多一次。
-    assert!(mean <= 2.2, "平均跳转 {mean:.2} 次");
+    // 目标前后都有点时读表一次、落点一次；最后一个点之后的目标多一次（实测平均 2.13）。
+    assert!(mean <= 2.135, "平均跳转 {mean:.2} 次");
     assert!(landing <= landing_limit(&t), "落点最远 {landing} 字节");
 }
 
@@ -362,11 +362,33 @@ fn seek_preconditions() {
     let mut table = with_table(&f, 10 * u64::from(RATE), false);
     set_total(&mut table, 0);
     assert!(seek_result(&table, total / 2).is_ok());
+    // 不能二分：读表一次、到目标之前最近的点一次，之后从那里顺序解码（实测 2 次）。
     let r = seek(&mut decoder(), &table, 3000, total / 2, &s);
-    assert!(r.jumps <= 34, "最多跳转 {} 次", r.jumps);
+    assert!(r.jumps <= 2, "跳转 {} 次", r.jumps);
 
     // 固定块策略，但声明的最小块与最大块不同（块大小不一）：帧号乘块大小不是样本号。
     let mut uneven = f.clone();
     set_min_block(&mut uneven, 1024);
     assert_eq!(seek_result(&uneven, total / 2), Err(SeekError::Unsupported));
+}
+
+/// 定位表比一次读入的字节多（每秒一个点，每次只多读 7 字节）：表分多次读入，结论与一次读完相同。
+#[test]
+fn seek_table_read_in_pieces() {
+    let s = source(Some(7));
+    let f = with_table(&encode(&s), u64::from(RATE), false);
+    let total = (s.len() / CHANNELS) as u64;
+    let mut d = decoder();
+    for k in 0..8u64 {
+        let target = total * (2 * k + 1) / 16 + 333;
+        let whole = seek(&mut d, &f, usize::MAX, target, &s);
+        let pieces = seek(&mut d, &f, 7, target, &s);
+        assert_eq!(
+            (pieces.jumps, pieces.landing),
+            (whole.jumps, whole.landing),
+            "定位到 {target}：分块读取的跳转次数或落点与一次读完不同"
+        );
+        // 每秒一个点：目标前后两点之间插值，读表一次、落点一次。
+        assert!(whole.jumps <= 3, "定位到 {target}：跳转 {} 次", whole.jumps);
+    }
 }
