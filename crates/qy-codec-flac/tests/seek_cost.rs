@@ -15,7 +15,10 @@
 //! | 静音与噪声每 7 秒交替，有表 | 11 | 10 |
 //! | 静音与噪声每 30 秒交替，无表 | 12 | 11 |
 //!
-//! 跳转次数含 `Decoder::seek` 本身。改进定位算法后可以收紧上限；变差则测试失败。
+//! 跳转次数含 `Decoder::seek` 本身。码率变化的文件另限平均跳转次数（估计变差时最多次数常常不变）。
+//! 每个文件都按两种方式读取：一次读到文件末尾，以及像核心的输入窗口那样每次只多读 3000 字节
+//! （试探找同步码、帧没读全时等更多输入的路径），两种方式的结论必须都在上限之内。改进定位算法后
+//! 可以收紧上限；变差则测试失败。
 
 use qy_codec_flac::{Capacity, FlacDecoder};
 use qy_core::{Decoder, Status};
@@ -48,39 +51,88 @@ struct Seek {
     landing: u64,
 }
 
-/// 像核心那样驱动解码器：首次产出之后调用 `seek`，按解码器的要求跳转，直到送出样本；核对送出的
-/// 第一批样本从目标帧开始、与源相同。`file` 一次给到文件末尾（`eof` 为真），解码器自己按容量截取。
-fn seek(d: &mut FlacDecoder, file: &[u8], target: u64, source: &[i32]) -> Seek {
+/// 像核心的输入窗口那样给解码器输入：窗口中是文件从 `base` 起的 `have` 个字节；解码器缺输入时
+/// 多读 `chunk` 个字节（`usize::MAX` 为一次读到文件末尾），读到文件末尾才是 `eof`；跳转时清空。
+struct Feed<'a> {
+    file: &'a [u8],
+    chunk: usize,
+    base: usize,
+    have: usize,
+}
+
+impl<'a> Feed<'a> {
+    fn new(file: &'a [u8], chunk: usize) -> Self {
+        let mut f = Self {
+            file,
+            chunk,
+            base: 0,
+            have: 0,
+        };
+        f.grow();
+        f
+    }
+
+    fn input(&self) -> (&'a [u8], bool) {
+        let end = self.base + self.have;
+        (&self.file[self.base..end], end == self.file.len())
+    }
+
+    fn grow(&mut self) {
+        let left = self.file.len() - (self.base + self.have);
+        self.have += left.min(self.chunk);
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.base += n;
+        self.have -= n;
+    }
+
+    fn jump(&mut self, at: u64) {
+        self.base = usize::try_from(at)
+            .unwrap_or(usize::MAX)
+            .min(self.file.len());
+        self.have = 0;
+        self.grow();
+    }
+}
+
+/// 驱动解码器：首次产出之后调用 `seek`，按解码器的要求跳转，直到送出样本；核对送出的第一批样本
+/// 从目标帧开始、与源相同。输入按 [`Feed`] 给出。
+fn seek(d: &mut FlacDecoder, file: &[u8], chunk: usize, target: u64, source: &[i32]) -> Seek {
     d.reset();
-    let mut pos = 0usize;
+    let mut feed = Feed::new(file, chunk);
     loop {
-        match d.decode(&file[pos..], true) {
+        let (input, eof) = feed.input();
+        match d.decode(input, eof) {
             Ok(p) => {
-                pos += p.consumed;
-                if matches!(p.status, Status::Frames(_)) {
-                    break;
+                feed.consume(p.consumed);
+                match p.status {
+                    Status::Frames(_) => break,
+                    Status::NeedInput => feed.grow(),
+                    _ => {}
                 }
             }
             Err(e) => panic!("文件头：{e:?}"),
         }
     }
-    pos = match d.seek(target) {
-        Ok(at) => at as usize,
+    match d.seek(target) {
+        Ok(at) => feed.jump(at),
         Err(e) => panic!("定位到 {target}：{e:?}"),
-    };
+    }
     let (mut jumps, mut landing) = (1u32, 0u64);
-    for _ in 0..10_000 {
-        let p = match d.decode(&file[pos.min(file.len())..], true) {
+    for _ in 0..1_000_000 {
+        let (input, eof) = feed.input();
+        let p = match d.decode(input, eof) {
             Ok(p) => p,
-            Err(e) => panic!("定位到 {target}：{e:?}"),
+            Err(e) => panic!("定位到 {target}（每次读 {chunk} 字节）：{e:?}"),
         };
         if let Some(at) = d.seek_request() {
-            pos = at as usize;
+            feed.jump(at);
             jumps += 1;
             landing = 0;
             continue;
         }
-        pos += p.consumed;
+        feed.consume(p.consumed);
         landing += p.consumed as u64;
         match p.status {
             Status::Frames(n) => {
@@ -89,30 +141,41 @@ fn seek(d: &mut FlacDecoder, file: &[u8], target: u64, source: &[i32]) -> Seek {
                 let want = &source[at..(at + got.len()).min(source.len())];
                 assert!(
                     got.len() >= want.len() && got[..want.len()] == *want,
-                    "定位到 {target}：送出的样本不是从目标帧开始的源样本"
+                    "定位到 {target}（每次读 {chunk} 字节）：送出的样本不是从目标帧开始的源样本"
                 );
                 return Seek { jumps, landing };
             }
             Status::End => panic!("定位到 {target}：没有送出样本就结束"),
-            Status::NeedInput | Status::NeedOutput => {}
+            Status::NeedInput => {
+                assert!(!eof, "定位到 {target}：源已结束仍要输入");
+                feed.grow();
+            }
+            Status::NeedOutput => {}
         }
     }
     panic!("定位到 {target}：没有结束");
 }
 
-/// 对 `TARGETS` 个目标定位，返回最多跳转次数、平均跳转次数与落点最远的字节数。
+/// 每次读取的字节数：一次读到文件末尾，以及小块（试探找同步码、帧没读全时等更多输入的路径）。
+const CHUNKS: [usize; 2] = [usize::MAX, 3000];
+
+/// 对 `TARGETS` 个目标、按 [`CHUNKS`] 的每种读取方式定位，返回最多跳转次数、平均跳转次数与
+/// 落点最远的字节数（各读取方式中最差的）。
 fn run(name: &str, file: &[u8], source: &[i32]) -> (u32, f64, u64) {
     let total = (source.len() / CHANNELS) as u64;
     let mut d = decoder();
-    let (mut max, mut sum, mut landing) = (0u32, 0u64, 0u64);
-    for k in 0..TARGETS {
-        let target = (total * k / TARGETS + k * 997 % 4096).min(total - 1);
-        let r = seek(&mut d, file, target, source);
-        max = max.max(r.jumps);
-        sum += u64::from(r.jumps);
-        landing = landing.max(r.landing);
+    let (mut max, mut mean, mut landing) = (0u32, 0f64, 0u64);
+    for chunk in CHUNKS {
+        let mut sum = 0u64;
+        for k in 0..TARGETS {
+            let target = (total * k / TARGETS + k * 997 % 4096).min(total - 1);
+            let r = seek(&mut d, file, chunk, target, source);
+            max = max.max(r.jumps);
+            sum += u64::from(r.jumps);
+            landing = landing.max(r.landing);
+        }
+        mean = mean.max(sum as f64 / TARGETS as f64);
     }
-    let mean = sum as f64 / TARGETS as f64;
     println!("{name}：最多跳转 {max} 次，平均 {mean:.2} 次，落点最远 {landing} 字节");
     (max, mean, landing)
 }
@@ -209,15 +272,28 @@ fn uniform_bitrate() {
 
 #[test]
 fn varying_bitrate() {
-    for (seg, no_table, table) in [(7, 9, 10), (30, 11, 9)] {
+    // (每段秒数, 无表 最多 / 平均跳转, 有表 最多 / 平均跳转)。平均次数反映按样本号估计位置的好坏：
+    // 估计变差时最多次数常常不变，平均次数会上升。
+    for (seg, no_table, table) in [(7, (9, 4.70), (10, 4.13)), (30, (11, 4.73), (9, 3.85))] {
         let s = source(Some(seg));
         let f = encode(&s);
-        let (max, _, landing) = run(&format!("静音与噪声每 {seg} 秒交替，无表"), &f, &s);
-        assert!(max <= no_table, "每 {seg} 秒交替，无表：最多跳转 {max} 次");
+        let (max, mean, landing) = run(&format!("静音与噪声每 {seg} 秒交替，无表"), &f, &s);
+        assert!(
+            max <= no_table.0,
+            "每 {seg} 秒交替，无表：最多跳转 {max} 次"
+        );
+        assert!(
+            mean <= no_table.1 + 0.005,
+            "每 {seg} 秒交替，无表：平均跳转 {mean:.2} 次"
+        );
         assert!(landing <= landing_limit(&f), "落点最远 {landing} 字节");
         let t = with_table(&f, 10 * u64::from(RATE), false);
-        let (max, _, landing) = run(&format!("静音与噪声每 {seg} 秒交替，有表"), &t, &s);
-        assert!(max <= table, "每 {seg} 秒交替，有表：最多跳转 {max} 次");
+        let (max, mean, landing) = run(&format!("静音与噪声每 {seg} 秒交替，有表"), &t, &s);
+        assert!(max <= table.0, "每 {seg} 秒交替，有表：最多跳转 {max} 次");
+        assert!(
+            mean <= table.1 + 0.005,
+            "每 {seg} 秒交替，有表：平均跳转 {mean:.2} 次"
+        );
         assert!(landing <= landing_limit(&t), "落点最远 {landing} 字节");
     }
 }
@@ -286,7 +362,7 @@ fn seek_preconditions() {
     let mut table = with_table(&f, 10 * u64::from(RATE), false);
     set_total(&mut table, 0);
     assert!(seek_result(&table, total / 2).is_ok());
-    let r = seek(&mut decoder(), &table, total / 2, &s);
+    let r = seek(&mut decoder(), &table, 3000, total / 2, &s);
     assert!(r.jumps <= 34, "最多跳转 {} 次", r.jumps);
 
     // 固定块策略，但声明的最小块与最大块不同（块大小不一）：帧号乘块大小不是样本号。
