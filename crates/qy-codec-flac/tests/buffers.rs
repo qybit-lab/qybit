@@ -164,9 +164,12 @@ fn structs_hold_no_block_sized_storage() {
     // 标量状态；Core<WavDecoder> 由 352 增至 608 字节，上限由 384 调为 640（仍远小于 73 728）。
     // E3 / E5：WavDecoder 加入识别模式标志（bool），Core 加入定位预滚的累计帧数（u64），都是标量；
     // Core<WavDecoder> 由 608 增至 648 字节，上限由 640 调为 704（仍远小于 73 728）。
+    // 2026-12-03：定位表阶段另记目标之后最近的点（样本号与偏移，`Option<(u64, u64)>`），用于在
+    // 前后两点之间插值；W2 加入尾部数据标志（bool）。FlacDecoder（含 test-metrics 统计）增至
+    // 472 字节，上限由 448 调为 512（仍远小于 73 728）。
     let d = std::mem::size_of::<FlacDecoder>();
     let c = std::mem::size_of::<Core<WavDecoder>>();
-    assert!(d <= 448, "FlacDecoder {d} 字节");
+    assert!(d <= 512, "FlacDecoder {d} 字节");
     assert!(c <= 704, "Core {c} 字节");
 }
 

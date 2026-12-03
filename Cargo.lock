@@ -1113,6 +1113,7 @@ version = "0.1.0"
 dependencies = [
  "qy-codec-wav",
  "qy-core",
+ "qy-gen-fixtures",
  "qy-testkit",
  "static_cell",
 ]

@@ -296,11 +296,18 @@ struct Seeking {
     phase: Phase,
 }
 
+/// 定位表的一个点（§8.5）：样本号、相对第一帧帧头的字节偏移。
+type SeekPoint = (u64, u64);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
-    /// 重新读取定位表（§8.5）：还剩 `left` 个点；`best` 为目前不晚于目标的最大点
-    /// （样本号、相对第一帧帧头的字节偏移）。
-    Table { left: u32, best: Option<(u64, u64)> },
+    /// 重新读取定位表（§8.5）：还剩 `left` 个点；`best` 为目前不晚于目标的最大点、`next` 为目前
+    /// 晚于目标的最小点（样本号、相对第一帧帧头的字节偏移）。
+    Table {
+        left: u32,
+        best: Option<SeekPoint>,
+        next: Option<SeekPoint>,
+    },
     /// 在 `start` 之后找帧：当前输入从 `at` 开始。
     Probe { start: u64, at: u64 },
 }
@@ -1048,6 +1055,7 @@ impl FlacDecoder {
                 s.phase = Phase::Table {
                     left: len / 18,
                     best: None,
+                    next: None,
                 };
                 at
             }
@@ -1092,6 +1100,21 @@ impl FlacDecoder {
         }
     }
 
+    /// 定位表中目标前后两点 `b`、`n`（样本号、相对第一帧的偏移）之间的试探位置：按样本号插值，
+    /// 向前退两个第一帧长度，落在 [b, n) 之内（绝对位置）。两点的样本号或偏移不递增（表写错）时
+    /// 取 `b`。
+    fn between_points(&self, s: &Seeking, b: SeekPoint, n: SeekPoint) -> Option<u64> {
+        let first = s.lo.0;
+        if n.0 <= b.0 || n.1 <= b.1 {
+            return first.checked_add(b.1);
+        }
+        let (len, _) = self.nominal.unwrap_or((1, 1));
+        let ahead = u128::from(s.target - b.0) * u128::from(n.1 - b.1) / u128::from(n.0 - b.0);
+        let est = (u128::from(b.1) + ahead).saturating_sub(2 * len as u128);
+        let rel = u64::try_from(est).unwrap_or(u64::MAX).clamp(b.1, n.1 - 1);
+        first.checked_add(rel)
+    }
+
     /// 请核心把读取位置移到 `to`，丢弃本次输入。
     fn jump(&mut self, to: u64, input_len: usize) -> Result<Progress, DecodeError> {
         self.request = Some(to);
@@ -1106,14 +1129,7 @@ impl FlacDecoder {
     /// 已离目标足够近（不超过 1 秒的样本）、范围已窄、跳转次数用完或不能二分（总样本数未知）时，
     /// 从已确认的下界帧顺序解码并丢弃目标之前的样本；否则继续试探。
     fn next_jump(&mut self, mut s: Seeking, input_len: usize) -> Result<Progress, DecodeError> {
-        let Some(info) = self.info else {
-            return self.fail(FlacError::BadStreamInfo);
-        };
-        let (len, _) = self.nominal.unwrap_or((1, 1));
-        let near = s.target - s.lo.1 <= u64::from(info.params.sample_rate);
-        let narrow =
-            s.hi.is_some_and(|(ho, _)| ho.saturating_sub(s.lo.0) <= 4 * len as u64);
-        if near || narrow || info.total_samples == 0 || s.jumps >= MAX_SEEK_JUMPS {
+        if self.settle(&s) {
             self.seeking = None;
             self.skip = s.target - s.lo.1;
             self.decoded_samples = s.lo.1;
@@ -1126,20 +1142,36 @@ impl FlacDecoder {
         self.jump(g, input_len)
     }
 
+    /// 是否不再试探、从已确认的下界帧顺序解码（[`Self::next_jump`] 的判断）：离目标不超过 1 秒的
+    /// 样本、范围已窄、总样本数未知（不能二分）或跳转次数用完。
+    fn settle(&self, s: &Seeking) -> bool {
+        let Some(info) = self.info else {
+            return true;
+        };
+        let (len, _) = self.nominal.unwrap_or((1, 1));
+        let near = s.target - s.lo.1 <= u64::from(info.params.sample_rate);
+        let narrow =
+            s.hi.is_some_and(|(ho, _)| ho.saturating_sub(s.lo.0) <= 4 * len as u64);
+        near || narrow || info.total_samples == 0 || s.jumps >= MAX_SEEK_JUMPS
+    }
+
     fn seek_step(&mut self, s: Seeking, input: &[u8], eof: bool) -> Result<Progress, DecodeError> {
         match s.phase {
-            Phase::Table { left, best } => self.table_step(s, left, best, input, eof),
+            Phase::Table { left, best, next } => self.table_step(s, left, (best, next), input, eof),
             Phase::Probe { start, at } => self.probe_step(s, start, at, input, eof),
         }
     }
 
-    /// 读取定位表的点（每点 18 字节，§8.5），跳过占位点（样本号全 1）。表读完（或源结束）后
-    /// 到选中的点试探；没有可用的点时按无表处理。表的内容不可信：选中的点仍要经试探确认。
+    /// 读取定位表的点（每点 18 字节，§8.5），跳过占位点（样本号全 1）。表读完（或源结束）后到
+    /// 选中的位置试探：目标前后都有点时，在两点之间按样本号插值（与无表时的估计相同，向前退两个
+    /// 第一帧长度），否则到目标之前最近的点；没有可用的点时按无表处理。表的内容不可信：表只决定
+    /// 到哪里试探，上下界只由试探解码出的帧确认（帧头的编号给出样本号），顺序解码只从确认的帧开始，
+    /// 表写错只会多跳几次，不会改变输出。
     fn table_step(
         &mut self,
         mut s: Seeking,
         mut left: u32,
-        mut best: Option<(u64, u64)>,
+        (mut best, mut next): (Option<SeekPoint>, Option<SeekPoint>),
         input: &[u8],
         eof: bool,
     ) -> Result<Progress, DecodeError> {
@@ -1148,21 +1180,29 @@ impl FlacDecoder {
             let p = &input[pos..pos + 18];
             let sample = u64::from_be_bytes([p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]]);
             let off = u64::from_be_bytes([p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15]]);
-            if sample != u64::MAX && sample <= s.target && best.is_none_or(|(b, _)| sample > b) {
-                best = Some((sample, off));
+            if sample != u64::MAX {
+                if sample <= s.target && best.is_none_or(|(b, _)| sample > b) {
+                    best = Some((sample, off));
+                } else if sample > s.target && next.is_none_or(|(n, _)| sample < n) {
+                    next = Some((sample, off));
+                }
             }
             pos += 18;
             left -= 1;
         }
         if left > 0 && !eof {
-            s.phase = Phase::Table { left, best };
+            s.phase = Phase::Table { left, best, next };
             self.seeking = Some(s);
             return Ok(Progress {
                 consumed: pos,
                 status: Status::NeedInput,
             });
         }
-        let point = best.and_then(|(_, off)| s.lo.0.checked_add(off));
+        let point = match (best, next) {
+            (Some(b), Some(n)) => self.between_points(&s, b, n),
+            (Some((_, off)), None) => s.lo.0.checked_add(off),
+            _ => None,
+        };
         match point {
             Some(at) if at > s.lo.0 => {
                 s.jumps += 1;
@@ -1205,7 +1245,7 @@ impl FlacDecoder {
                     self.pcm,
                 );
                 match attempt.result {
-                    Ok(d) => return self.probed(s, at + i as u64, d, i, input.len()),
+                    Ok(d) => return self.probed(s, at + i as u64, d, i, input, eof),
                     // 帧可能还没读全：保留从候选同步码起的输入，等更多数据。
                     Err(frame::FrameError::Incomplete) if !eof && slice.len() < window => {
                         s.phase = Phase::Probe {
@@ -1254,8 +1294,10 @@ impl FlacDecoder {
         f: u64,
         d: frame::Decoded,
         i: usize,
-        input_len: usize,
+        input: &[u8],
+        eof: bool,
     ) -> Result<Progress, DecodeError> {
+        let input_len = input.len();
         let Some(info) = self.info else {
             return self.fail(FlacError::BadStreamInfo);
         };
@@ -1291,6 +1333,18 @@ impl FlacDecoder {
             });
         } else if f >= s.lo.0 {
             s.lo = (f + d.len as u64, first + block);
+            if self.settle(&s) {
+                // 从这帧之后顺序解码：那里的字节就在本次输入中（紧接这帧之后），原地继续解码，
+                // 不再请核心跳回同一位置重读（与跳转后顺序解码的结果相同）。
+                self.seeking = None;
+                self.skip = s.target - s.lo.1;
+                self.decoded_samples = s.lo.1;
+                self.retry_at = 0;
+                self.start = 0;
+                self.end = 0;
+                let after = i + d.len;
+                return self.frame(after, &input[after..], eof);
+            }
         }
         s.beyond_end = false;
         self.start = 0;

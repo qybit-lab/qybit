@@ -15,6 +15,10 @@
 - Linux：SIGTERM 与 SIGHUP 同 Ctrl+C 一样先停止播放并恢复设备硬件音量（此前进程被直接结束，音量停在播放时的值）。
 - FLAC：码流之后的数据（文件末尾的 ID3v1 标签、填充）不再使曲目以 `LostSync` 失败、播放列表停止；声明的总样本数已解满时正常结束并写明（[tasks/W2.md](tasks/W2.md)）。
 
+### 定位
+
+- FLAC 定位少一次跳转：试探到的帧在目标之前且离目标不到 1 秒时，原地继续顺序解码，不再请核心跳回同一位置重读；有 SEEKTABLE 时在目标前后两点之间插值，不再先跳到前一点再估计。码率均匀、无表的文件定位从 2 次跳转降到 1 次（[docs/s1-seek.md](docs/s1-seek.md)）。新增定位代价的回归测试 `qy-codec-flac/tests/seek_cost.rs`。
+
 ### 发布
 
 - 发布构件附上 `LICENSE`、`NOTICE` 与 `THIRD_PARTY_LICENSES.txt`：程序静态链接的第三方 crate（Linux 约 120 个、Windows 10 个）及其许可证文本，由 `scripts/third-party-licenses.py` 生成。此前构件只有程序本身，未附第三方 crate 的许可要求的版权与许可声明。
