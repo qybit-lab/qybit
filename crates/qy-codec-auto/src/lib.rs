@@ -964,6 +964,72 @@ mod tests {
         assert!(w.flac().is_none() && w.wav().is_some());
     }
 
+    /// 未启用的格式只按文件头标记认出名字（`Disabled`），各种长度与是否已到文件末尾的结论都与
+    /// 启用时的识别一致：标记的前缀等更多字节，`FORM` 不足 12 字节等到 12 字节、源已结束为截断，
+    /// `FORM` 但形式类型不是 `AIFF` / `AIFC` 不是 AIFF。
+    #[test]
+    fn identify_disabled_formats_by_magic() {
+        let d = AutoDecoder::empty();
+        let disabled = |name| Identify::Rejected {
+            error: DecodeError::Unsupported,
+            detail: Some(AutoDetail::Disabled(name)),
+        };
+        let need = |total| Identify::NeedMore {
+            total,
+            container: false,
+        };
+        let cases: [(&[u8], bool, Codec, Identify<AutoDetail>); 13] = [
+            (
+                b"FORM\0\0\0\x10AIFF",
+                false,
+                Codec::Disabled,
+                disabled("AIFF"),
+            ),
+            (
+                b"FORM\0\0\0\x10AIFC",
+                true,
+                Codec::Disabled,
+                disabled("AIFF"),
+            ),
+            (
+                b"FORM\0\0\0\x10WAVE",
+                false,
+                Codec::Unrecognized,
+                Identify::Foreign,
+            ),
+            (b"FORM\0\0", false, Codec::Unknown, need(12)),
+            (
+                b"FORM\0\0",
+                true,
+                Codec::Aiff,
+                Identify::Rejected {
+                    error: DecodeError::Truncated,
+                    detail: None,
+                },
+            ),
+            (b"FO", false, Codec::Unknown, need(3)),
+            (b"FO", true, Codec::Unrecognized, Identify::Foreign),
+            (b"RIFF\0\0\0\0WAVE", false, Codec::Disabled, disabled("WAV")),
+            (b"BW64", true, Codec::Disabled, disabled("WAV")),
+            (b"RI", false, Codec::Unknown, need(4)),
+            (b"fLaC\0\0\0\x22", false, Codec::Disabled, disabled("FLAC")),
+            (b"fL", false, Codec::Unknown, need(4)),
+            (
+                b"OggS\0\0\0\0\0\0\0\0",
+                true,
+                Codec::Unrecognized,
+                Identify::Foreign,
+            ),
+        ];
+        for (head, eof, codec, want) in cases {
+            assert_eq!(
+                d.identify(head, eof),
+                (codec, want),
+                "{head:?}, eof = {eof}"
+            );
+        }
+    }
+
     #[test]
     fn capacity_errors_propagate() {
         let c = Capacity::MCU;
