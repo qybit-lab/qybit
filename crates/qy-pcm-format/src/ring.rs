@@ -491,6 +491,73 @@ mod tests {
         assert_eq!(c.available_frames(), 0);
     }
 
+    /// `pack_push`：入队帧数同时受草稿区容量限制，返回实际入队帧数，字节为 pack 结果。
+    #[test]
+    fn pack_push_is_limited_by_scratch() {
+        use crate::SourceFormat;
+        let f = fmt(8_000, 2, 16, 16);
+        let (mut p, mut c) = frame_ring(24_000);
+        assert_eq!(reconfigure(&mut p, &mut c, &f, 1), Ok(()));
+        let Ok(src) = SourceFormat::new(8_000, 2, 16) else {
+            panic!()
+        };
+        let samples = [1, -2, 3, -4, 5, -6];
+        let Ok(pcm) = Pcm::exact(&samples, src) else {
+            panic!()
+        };
+        // 草稿区只够 2 帧：先入队 2 帧，余下 1 帧下次入队。
+        let mut scratch = [0u8; 9];
+        assert_eq!(p.pack_push(&pcm, &f, &mut scratch), Ok(2));
+        assert_eq!(c.available_frames(), 2);
+        let Ok(rest) = Pcm::exact(&samples[4..], src) else {
+            panic!()
+        };
+        assert_eq!(p.pack_push(&rest, &f, &mut scratch), Ok(1));
+        let mut out = [0u8; 12];
+        assert_eq!(c.pop_frames(&mut out), Ok(3));
+        assert_eq!(out, [1, 0, 0xFE, 0xFF, 3, 0, 0xFC, 0xFF, 5, 0, 0xFA, 0xFF]);
+    }
+
+    /// F3 之后最宽的帧是 18 声道 binary64：一帧 144 字节，等于拼帧临时区的上限；被回绕切开时仍
+    /// 拼帧交出，字节与入队一致。
+    #[test]
+    fn widest_float_frame_split_by_wrap() {
+        use crate::{ChannelLayout, SampleEncoding};
+        let Some(all) = ChannelLayout::from_mask((1 << 18) - 1) else {
+            panic!()
+        };
+        let Ok(wide) =
+            DeviceFormat::float_layout(8_000, all, SampleEncoding::Float64, Endian::Little)
+        else {
+            panic!()
+        };
+        assert_eq!(usize::from(wide.block_align()), MAX_FRAME_BYTES);
+        // 8 kHz 下 500 ms 的 144 字节帧共 576 000 字节。先以 4 字节帧把读写位置推进到离回绕点
+        // 72 字节处。
+        let (mut p, mut c) = frame_ring(576_000);
+        assert_eq!(
+            reconfigure(&mut p, &mut c, &fmt(8_000, 2, 16, 16), 1),
+            Ok(())
+        );
+        let filler = vec![0u8; 575_928];
+        assert_eq!(p.push_frames(&filler), Ok(143_982));
+        let mut sink = vec![0u8; 575_928];
+        assert_eq!(c.pop_frames(&mut sink), Ok(143_982));
+        assert_eq!(reconfigure(&mut p, &mut c, &wide, 2), Ok(()));
+        let data: Vec<u8> = (0..288u32).map(|i| (i % 251) as u8).collect();
+        assert_eq!(p.push_frames(&data), Ok(2));
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            let n = c.consume_contiguous(2, |b| {
+                assert_eq!(b.len(), 144);
+                got.extend_from_slice(b);
+                1
+            });
+            assert_eq!(n, Ok(1));
+        }
+        assert_eq!(got, data);
+    }
+
     #[test]
     fn default_capacity_is_half_second_at_192k_stereo_c32() {
         assert_eq!(DEFAULT_CAPACITY_BYTES, 768_000);

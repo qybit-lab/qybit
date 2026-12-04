@@ -581,6 +581,135 @@ fn stale_seek_after_stop_and_reuse() {
     assert!(c.take_parse_jump().is_none());
 }
 
+/// 同一代次中请求编号不对的定位回报（`SeekDone` / `SeekFailed`）作废，不改变状态：只有当前请求的
+/// 回报才让核心继续，之后播放完整且正确。
+#[test]
+fn seek_reply_for_another_request_is_stale() {
+    let f = file(9_100);
+    let mut c = core(Script::new(f, TAIL));
+    c.play(0, 1);
+    let Some(Action::Open { generation, .. }) = c.poll() else {
+        panic!("open");
+    };
+    assert_eq!(c.handle(Event::Opened { generation }), Ok(()));
+    let Some(Action::Read {
+        generation,
+        request,
+        ..
+    }) = c.poll()
+    else {
+        panic!("read");
+    };
+    let Some(t) = c.read_target(generation, request) else {
+        panic!("target");
+    };
+    t[..12].copy_from_slice(&f[..12]);
+    assert_eq!(
+        c.handle(Event::ReadDone {
+            generation,
+            request,
+            len: 12
+        }),
+        Ok(())
+    );
+    let Some(Action::Seek {
+        generation: g,
+        request: rq,
+        offset: 9_000,
+    }) = c.poll()
+    else {
+        panic!("seek");
+    };
+    for other in [rq.wrapping_add(1), rq.wrapping_sub(1)] {
+        for e in [
+            Event::SeekDone {
+                generation: g,
+                request: other,
+            },
+            Event::SeekFailed {
+                generation: g,
+                request: other,
+            },
+        ] {
+            assert_eq!(c.handle(e), Err(qy_core::CoreError::Stale), "{e:?}");
+        }
+    }
+    // 仍在等当前请求的回报：不发出新动作。
+    assert_eq!(c.poll(), None);
+    assert_eq!(
+        c.handle(Event::SeekDone {
+            generation: g,
+            request: rq
+        }),
+        Ok(())
+    );
+    // 从跳到的位置（9000）读取，之后按脚本的要求继续跳转与读取，送出的样本与参考相同。
+    let mut out = Vec::new();
+    let mut pos = 9_000usize;
+    loop {
+        match c.poll() {
+            Some(Action::Read {
+                generation,
+                request,
+                max,
+            }) => {
+                let n = max.min(f.len() - pos);
+                if n == 0 {
+                    assert_eq!(
+                        c.handle(Event::ReadEof {
+                            generation,
+                            request
+                        }),
+                        Ok(())
+                    );
+                    continue;
+                }
+                let Some(t) = c.read_target(generation, request) else {
+                    panic!("target");
+                };
+                t[..n].copy_from_slice(&f[pos..pos + n]);
+                pos += n;
+                assert_eq!(
+                    c.handle(Event::ReadDone {
+                        generation,
+                        request,
+                        len: n
+                    }),
+                    Ok(())
+                );
+            }
+            // 脚本读完末尾的索引后跳回数据区。
+            Some(Action::Seek {
+                generation,
+                request,
+                offset,
+            }) => {
+                pos = usize::try_from(offset).unwrap_or(usize::MAX).min(f.len());
+                assert_eq!(
+                    c.handle(Event::SeekDone {
+                        generation,
+                        request
+                    }),
+                    Ok(())
+                );
+            }
+            Some(Action::Configure { generation, .. }) => {
+                assert_eq!(c.handle(Event::Configured { generation }), Ok(()));
+            }
+            Some(Action::Output { generation, frames }) => {
+                if let Some(p) = c.pcm() {
+                    out.extend_from_slice(p.samples());
+                }
+                assert_eq!(c.handle(Event::Output { generation, frames }), Ok(()));
+            }
+            Some(Action::Close { .. }) => {}
+            Some(Action::Finished { .. }) => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(out, tail_reference(f));
+}
+
 /// `JumpGuard` 的规则本身（同步驱动共用）。
 #[test]
 fn guard_rules() {

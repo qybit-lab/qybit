@@ -9,8 +9,8 @@
 
 use qy_pcm_format::pack::{Pcm, check, pack};
 use qy_pcm_format::{
-    ChannelLayout, DeviceFormat, DopContainer, DsdTransport, DsdWord, FormatError, SampleEncoding,
-    SourceFormat, Speaker,
+    ChannelLayout, DeviceFormat, DopContainer, DsdTransport, DsdWord, Endian, FormatError,
+    MAX_FRAME_BYTES, MAX_LAYOUT_CHANNELS, SampleEncoding, SilenceFrame, SourceFormat, Speaker,
 };
 
 const ALL: [DsdTransport; 8] = [
@@ -243,15 +243,21 @@ fn pack_matches_bitwise_reference() {
 
 #[test]
 fn silence_frames() {
-    let st = ChannelLayout::STEREO;
-    for t in ALL {
+    // 立体声，以及每帧字节最多的 18 声道（全部 WAVE 位置）。
+    let Some(full) = ChannelLayout::from_mask((1 << MAX_LAYOUT_CHANNELS) - 1) else {
+        panic!("18 声道");
+    };
+    for (st, t) in [ChannelLayout::STEREO, full]
+        .into_iter()
+        .flat_map(|l| ALL.map(|t| (l, t)))
+    {
         let Ok(d) = DeviceFormat::dsd(88_200, st, t) else {
             panic!("dev");
         };
         let s = d.silence_frame();
         assert_eq!(s.as_bytes().len(), usize::from(d.block_align()));
         // 静音帧就是 DSD 静音字 0x69696969 的 pack 结果（DoP 标记从 0x05 开始）。
-        let w = [0x6969_6969u32 as i32; 2];
+        let w = vec![0x6969_6969u32 as i32; usize::from(st.channels())];
         let Ok(src) = SourceFormat::dsd(88_200 * 32, st) else {
             panic!("src");
         };
@@ -270,6 +276,86 @@ fn silence_frames() {
         panic!("pcm");
     };
     assert!(pcm.silence_frame().is_zero() && pcm.silence_frame().as_bytes().len() == 8);
+    // 18 声道 binary64：一帧 144 字节，即 [`MAX_FRAME_BYTES`]。
+    let Ok(wide) =
+        DeviceFormat::float_layout(48_000, full, SampleEncoding::Float64, Endian::Little)
+    else {
+        panic!("float64");
+    };
+    let s = wide.silence_frame();
+    assert_eq!((s.as_bytes().len(), MAX_FRAME_BYTES), (18 * 8, 18 * 8));
+    assert!(s.is_zero());
+}
+
+/// PCM 静音帧：`len` 字节全零；超过 [`MAX_FRAME_BYTES`] 时截为上限。
+#[test]
+fn zero_silence_frames() {
+    for len in [0, 1, 7, MAX_FRAME_BYTES - 1, MAX_FRAME_BYTES] {
+        let s = SilenceFrame::zeros(len);
+        assert_eq!(s.as_bytes().len(), len);
+        assert!(s.is_zero());
+    }
+    for len in [MAX_FRAME_BYTES + 1, MAX_FRAME_BYTES * 2, usize::MAX] {
+        assert_eq!(
+            SilenceFrame::zeros(len).as_bytes().len(),
+            MAX_FRAME_BYTES,
+            "{len}"
+        );
+    }
+    // 空帧填充时不改动输出（没有可重复的帧）。
+    let mut out = [7u8; 5];
+    SilenceFrame::zeros(0).fill(&mut out);
+    assert_eq!(out, [7; 5]);
+    SilenceFrame::zeros(2).fill(&mut out);
+    assert_eq!(out, [0; 5]);
+}
+
+/// ALSA（D1）：每种 DSD / DoP 格式对应的传输方式（按 `asound.h` 的格式名与 DoP v1.1 的容器写出），
+/// 由它构造的设备格式带同一传输方式，并能由设备格式认回同一个 ALSA 格式；PCM 格式没有传输方式。
+#[test]
+fn alsa_dsd_transports() {
+    use qy_pcm_format::alsa::AlsaFormat;
+    let expected = [
+        (AlsaFormat::DsdU8, DsdTransport::Native(DsdWord::U8)),
+        (AlsaFormat::DsdU16Le, DsdTransport::Native(DsdWord::U16Le)),
+        (AlsaFormat::DsdU32Le, DsdTransport::Native(DsdWord::U32Le)),
+        (AlsaFormat::DsdU16Be, DsdTransport::Native(DsdWord::U16Be)),
+        (AlsaFormat::DsdU32Be, DsdTransport::Native(DsdWord::U32Be)),
+        (
+            AlsaFormat::DopS24_3Le,
+            DsdTransport::Dop(DopContainer::S24_3Le),
+        ),
+        (
+            AlsaFormat::DopS32Le,
+            DsdTransport::Dop(DopContainer::S32LeMsb),
+        ),
+        (
+            AlsaFormat::DopS24Le,
+            DsdTransport::Dop(DopContainer::S24LeLsb),
+        ),
+    ];
+    // 覆盖全部原生与 DoP 格式、每种传输方式各一次。
+    let listed: Vec<AlsaFormat> = AlsaFormat::DSD.into_iter().chain(AlsaFormat::DOP).collect();
+    assert_eq!(listed.len(), expected.len());
+    assert!(listed.iter().all(|f| expected.iter().any(|(e, _)| e == f)));
+    assert!(ALL.iter().all(|t| expected.iter().any(|(_, e)| e == t)));
+    for (f, t) in expected {
+        assert_eq!(f.dsd_transport(), Some(t), "{f}");
+        assert_eq!(f.encoding(), SampleEncoding::Dsd, "{f}");
+        // 设备帧率 = 字率 × e（DSD64 的字率 88 200）。
+        let Ok(d) = f.device_format(88_200 * t.expansion(), 2) else {
+            panic!("{f}");
+        };
+        assert_eq!(d.dsd_transport(), Some(t), "{f}");
+        assert_eq!(d.sample_rate(), 88_200, "{f}");
+        assert_eq!(AlsaFormat::from_device(&d), Ok(f), "{f}");
+    }
+    for f in AlsaFormat::QUERY
+        .into_iter()
+        .filter(|f| f.encoding() != SampleEncoding::Dsd)
+    {
+        assert_eq!(f.dsd_transport(), None, "{f}");
+    }
 }
 
 /// ALSA（D1）：DSD 格式码（内核 `asound.h`）、名称往返；候选“原生优先、DoP 其次”且只取设备支持的；
