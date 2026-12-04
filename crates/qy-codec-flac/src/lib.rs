@@ -287,6 +287,10 @@ struct Seeking {
     target: u64,
     /// 已确认的、不晚于目标的帧起点（字节位置、首样本号）。
     lo: (u64, u64),
+    /// 从 `lo` 顺序解码时第一帧应有的帧号（固定块策略为帧号，可变块策略为首样本号，同
+    /// `expected_number`）。顺序解码照常核对帧号：`lo` 处的帧号不对（帧顺序错乱）时报错，而不是
+    /// 把它当作目标之前的帧送出。
+    lo_next: Option<u64>,
     /// 已确认的、晚于目标的帧起点。
     hi: Option<(u64, u64)>,
     jumps: u32,
@@ -1042,6 +1046,7 @@ impl FlacDecoder {
         let mut s = Seeking {
             target,
             lo: (first, 0),
+            lo_next: Some(0),
             hi: None,
             jumps: 1,
             beyond_end: false,
@@ -1133,6 +1138,7 @@ impl FlacDecoder {
             self.seeking = None;
             self.skip = s.target - s.lo.1;
             self.decoded_samples = s.lo.1;
+            self.expected_number = s.lo_next;
             return self.jump(s.lo.0, input_len);
         }
         let g = self.guess(&s);
@@ -1333,12 +1339,14 @@ impl FlacDecoder {
             });
         } else if f >= s.lo.0 {
             s.lo = (f + d.len as u64, first + block);
+            s.lo_next = next_number(&d);
             if self.settle(&s) {
                 // 从这帧之后顺序解码：那里的字节就在本次输入中（紧接这帧之后），原地继续解码，
                 // 不再请核心跳回同一位置重读（与跳转后顺序解码的结果相同）。
                 self.seeking = None;
                 self.skip = s.target - s.lo.1;
                 self.decoded_samples = s.lo.1;
+                self.expected_number = s.lo_next;
                 self.retry_at = 0;
                 self.start = 0;
                 self.end = 0;
