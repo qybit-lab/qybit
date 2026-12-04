@@ -654,5 +654,20 @@ mod tests {
             WaveFormatExtensible::float_layout(48_000, ChannelLayout::MONO, 24),
             Err(FormatError::ContainerBits)
         );
+        // 声道数上限本身可以描述：18 声道（全部 WAVE 位置）binary64，一帧 144 字节。
+        let Some(full) = ChannelLayout::from_mask(0x3_FFFF) else {
+            panic!()
+        };
+        let Ok(w) = WaveFormatExtensible::float_layout(48_000, full, 64) else {
+            panic!()
+        };
+        assert_eq!(
+            (w.format.channels, w.format.block_align, w.channel_mask),
+            (MAX_CHANNELS, 144, 0x3_FFFF)
+        );
+        assert_eq!(
+            WaveFormatExtensible::float_layout(0, full, 32),
+            Err(FormatError::SampleRate)
+        );
     }
 }
