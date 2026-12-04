@@ -2,8 +2,8 @@
 //! 对输出后端泛型。
 //!
 //! 在调用线程（非实时）运行引擎：真实 `qy-core`、自有解码（按文件头选 WAV/FLAC）与 pack 都在
-//! 引擎内执行，本模块只执行引擎的 [`HostAction`]：同步读文件、经后端打开设备、启动/排空
-//! 渲染线程，并以 [`HostEvent`] 回报。播放规则由引擎负责，与模拟宿主、MCU 宿主一致：
+//! 引擎内执行，本模块只执行引擎的 [`HostAction`]：从预读缓冲取文件数据（每首曲目一个读取线程
+//! 提前读入，见 [`crate::input`]）、经后端打开设备、启动/排空渲染线程，并以 [`HostEvent`] 回报。播放规则由引擎负责，与模拟宿主、MCU 宿主一致：
 //! - 设备启动前预填当前采样率下至少 500 ms，或在播放结束/失败时直接启动排空；
 //! - 新源格式能被当前设备格式无损承载（采样率、声道相同且 N ≤ V）时继续使用
 //!   （[`ReusePolicy::Accepts`](qy_core::engine::ReusePolicy::Accepts)），否则先排空当前流
@@ -18,10 +18,12 @@
 //!
 //! 按事件等待（L1）：生产端不轮询。队列满时休眠，渲染线程取数使队列降到一半时唤醒它；排空时
 //! 渲染线程结束即唤醒；命令经 [`command_channel`] 发送时唤醒；播放中有状态回调时按快照间隔醒来。
-//! 暂停时只等命令（另有 1 s 安全网）；有停止标志（Ctrl+C）时每 100 ms 查看一次。
+//! 暂停时只等命令（另有 1 s 安全网）；有停止标志（Ctrl+C）时每 100 ms 查看一次。预读缓冲取空、
+//! 数据未到时同样休眠（引擎处于等待读取回报），读取线程读到数据或完成定位时唤醒；等待期间照常
+//! 响应停止与切歌，不再卡在一次慢读取里。
 
 use std::fs::File;
-use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{self, ErrorKind, Read, Seek};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +36,7 @@ use qy_core::engine::{ChannelPolicy, FloatPolicy, HostAction, HostEvent, Poll, R
 use qy_core::{Decoder, DeviceFormat, Generation, SourceFormat};
 
 use crate::backend::{Backend, PendingStream, RunningStream};
+use crate::input::Ready;
 use crate::render::{RenderControl, RenderEnd};
 use crate::report::{Negotiation, PlaybackReport, StreamReport, Submission};
 use crate::{Diagnostics, HostResources};
@@ -59,7 +62,9 @@ struct Active<B: Backend> {
 /// 提供内存数据或注入读取延迟的来源（[`play_source`]）。
 pub trait TrackSource {
     /// 读取与定位（S1）。不可定位的音源在 `seek` 中返回错误，播放器改为顺序解码到目标位置。
-    type Reader: Read + Seek;
+    /// 读取器交给该曲目的读取线程（预读），因此须可跨线程移交；能报告当前位置
+    /// （`stream_position`）的读取器在预读范围内定位时不访问存储。
+    type Reader: Read + Seek + Send + 'static;
     /// 曲目数。
     fn count(&self) -> u32;
     /// 打开第 `track` 首。
@@ -230,11 +235,21 @@ const PARK_SAFETY: Duration = Duration::from_secs(1);
 /// 从那里唤醒生产端，故按此间隔查看。
 const STOP_POLL: Duration = Duration::from_millis(100);
 
+/// 等待读取线程的读取或定位请求。
+#[derive(Debug, Clone, Copy)]
+struct Pending {
+    generation: Generation,
+    request: u32,
+    seek: bool,
+    since: Instant,
+}
+
 struct Player<'a, B: Backend, S: TrackSource, D: Decoder + Resources> {
     backend: &'a mut B,
     res: &'a mut HostResources<D>,
     source: &'a mut S,
-    file: Option<S::Reader>,
+    /// 正在等待读取线程的读取或定位请求（预读缓冲取空、数据未到）。
+    pending: Option<Pending>,
     active: Option<Active<B>>,
     report: PlaybackReport<B::Attempt>,
     ctl: PlayControl<'a>,
@@ -293,7 +308,7 @@ pub fn play_with<'a, B: Backend, S: TrackSource, D: Decoder + Resources + Diagno
         backend,
         res,
         source,
-        file: None,
+        pending: None,
         active: None,
         report: PlaybackReport::default(),
         ctl,
@@ -302,6 +317,7 @@ pub fn play_with<'a, B: Backend, S: TrackSource, D: Decoder + Resources + Diagno
         draining: false,
         formats: std::collections::VecDeque::new(),
     };
+    p.report.input.buffer_bytes = p.res.input.capacity();
     if let Some(rx) = p.ctl.commands {
         rx.register(Some(std::thread::current()));
     }
@@ -542,8 +558,9 @@ impl<B: Backend, S: TrackSource, D: Decoder + Resources + Diagnostics> Player<'_
                     }
                 }
                 Poll::Wait(Wait::Device) if self.draining => self.poll_drain(),
+                Poll::Wait(Wait::Io) if self.poll_input() => {}
                 Poll::Wait(w) => {
-                    // 本宿主同步回报读取与设备打开结果，只有排空需要等待。
+                    // 本宿主同步回报设备打开结果；读取与定位只在等待读取线程时等待，排空等渲染线程。
                     self.report.protocol_errors += 1;
                     self.report.messages.push(format!("引擎意外等待：{w:?}"));
                     break;
@@ -551,8 +568,10 @@ impl<B: Backend, S: TrackSource, D: Decoder + Resources + Diagnostics> Player<'_
                 Poll::Idle => break,
             }
         }
-        // 未正常排空的流（设备错误路径）在此回收。
+        // 未正常排空的流（设备错误路径）在此回收；仍打开的曲目（中断、设备错误）作废其读取线程。
         self.finish_stream(false);
+        self.pending = None;
+        self.res.input.close();
         self.report.protocol_errors += self.res.engine.stats().protocol_errors;
     }
 
@@ -573,11 +592,9 @@ impl<B: Backend, S: TrackSource, D: Decoder + Resources + Diagnostics> Player<'_
                 let name = self.source.name(track);
                 let count = self.count;
                 self.line(&format!("▶ 曲目 {}/{count}：{name}", u64::from(track) + 1));
-                match self.source.open(track) {
-                    Ok(f) => {
-                        self.file = Some(f);
-                        self.handle(HostEvent::Opened { generation });
-                    }
+                self.pending = None;
+                match self.source.open(track).and_then(|f| self.res.input.open(f)) {
+                    Ok(()) => self.handle(HostEvent::Opened { generation }),
                     Err(e) => {
                         let m = format!("打开曲目 {track} 失败: {e}");
                         self.line(&m);
@@ -595,23 +612,18 @@ impl<B: Backend, S: TrackSource, D: Decoder + Resources + Diagnostics> Player<'_
                 generation,
                 request,
                 offset,
-            } => {
-                let ok = self
-                    .file
-                    .as_mut()
-                    .is_some_and(|f| f.seek(SeekFrom::Start(offset)).is_ok());
-                self.handle(if ok {
-                    HostEvent::SeekDone {
+            } => match self.res.input.seek(offset) {
+                Some(Ready::Now(ok)) => self.seek_result(generation, request, ok),
+                Some(Ready::Pending) => {
+                    self.pending = Some(Pending {
                         generation,
                         request,
-                    }
-                } else {
-                    HostEvent::SeekFailed {
-                        generation,
-                        request,
-                    }
-                });
-            }
+                        seek: true,
+                        since: Instant::now(),
+                    });
+                }
+                None => self.seek_result(generation, request, false),
+            },
             HostAction::SeekSequential { track } => {
                 self.line(&format!(
                     "  曲目 {} 的音源不支持定位：按顺序解码到目标位置（结果相同，只是更慢）",
@@ -630,7 +642,8 @@ impl<B: Backend, S: TrackSource, D: Decoder + Resources + Diagnostics> Player<'_
                 self.report.seek_prerolls.push((track, frames));
             }
             HostAction::Close { .. } => {
-                self.file = None;
+                self.pending = None;
+                self.res.input.close();
                 let tag = self.res.engine.decoder().skipped_tag_bytes();
                 if tag > 0 {
                     self.line(&format!(
@@ -746,23 +759,30 @@ impl<B: Backend, S: TrackSource, D: Decoder + Resources + Diagnostics> Player<'_
     }
 
     fn read(&mut self, generation: Generation, request: u32) {
-        let result = match (
-            self.file.as_mut(),
-            self.res.engine.read_target(generation, request),
-        ) {
-            (Some(file), Some(dst)) => loop {
-                match file.read(dst) {
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    r => break r,
-                }
-            },
-            _ => {
-                self.report.protocol_errors += 1;
-                Err(std::io::Error::other("无读取目标"))
-            }
+        let result = match self.res.engine.read_target(generation, request) {
+            Some(dst) => self.res.input.read(dst),
+            None => None,
         };
+        match result {
+            Some(Ready::Now(r)) => self.read_result(generation, request, r),
+            Some(Ready::Pending) => {
+                self.pending = Some(Pending {
+                    generation,
+                    request,
+                    seek: false,
+                    since: Instant::now(),
+                });
+            }
+            None => {
+                self.report.protocol_errors += 1;
+                self.read_result(generation, request, Err(io::Error::other("无读取目标")));
+            }
+        }
+    }
+
+    fn read_result(&mut self, generation: Generation, request: u32, result: io::Result<usize>) {
         let event = match result {
-            // 文件读取返回 0 表示到达结尾。
+            // 读取返回 0 表示到达结尾。
             Ok(0) => HostEvent::ReadEof {
                 generation,
                 request,
@@ -781,6 +801,71 @@ impl<B: Backend, S: TrackSource, D: Decoder + Resources + Diagnostics> Player<'_
             }
         };
         self.handle(event);
+    }
+
+    fn seek_result(&mut self, generation: Generation, request: u32, ok: bool) {
+        self.handle(if ok {
+            HostEvent::SeekDone {
+                generation,
+                request,
+            }
+        } else {
+            HostEvent::SeekFailed {
+                generation,
+                request,
+            }
+        });
+    }
+
+    /// 引擎等待读取回报：完成正在等待读取线程的请求，数据仍未到时休眠（读取线程到数据时唤醒）。
+    /// 没有等待中的请求时返回 false（协议错误）。
+    fn poll_input(&mut self) -> bool {
+        let Some(p) = self.pending else {
+            return false;
+        };
+        let done = if p.seek {
+            match self.res.input.poll_seek() {
+                Ready::Now(ok) => {
+                    self.pending = None;
+                    self.seek_result(p.generation, p.request, ok);
+                    true
+                }
+                Ready::Pending => false,
+            }
+        } else {
+            match self.res.engine.read_target(p.generation, p.request) {
+                Some(dst) => match self.res.input.read(dst) {
+                    Some(Ready::Now(r)) => {
+                        self.pending = None;
+                        self.read_result(p.generation, p.request, r);
+                        true
+                    }
+                    Some(Ready::Pending) => false,
+                    None => {
+                        self.pending = None;
+                        self.report.protocol_errors += 1;
+                        self.read_result(
+                            p.generation,
+                            p.request,
+                            Err(io::Error::other("无读取目标")),
+                        );
+                        true
+                    }
+                },
+                None => {
+                    self.pending = None;
+                    self.report.protocol_errors += 1;
+                    self.read_result(p.generation, p.request, Err(io::Error::other("无读取目标")));
+                    true
+                }
+            }
+        };
+        if done {
+            self.report.input.note_wait(p.since.elapsed());
+        } else {
+            self.park();
+        }
+        true
     }
 
     /// 打开设备并按协商格式重配置队列；返回设备格式。引擎保证此时没有活动流。
@@ -2183,7 +2268,7 @@ mod tests {
     }
 
     impl Seek for PipeReader {
-        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+        fn seek(&mut self, _: io::SeekFrom) -> io::Result<u64> {
             Err(io::Error::from(ErrorKind::Unsupported))
         }
     }
@@ -2499,6 +2584,147 @@ mod tests {
             assert_eq!(outs[0].report.paused_frames, 0, "{device:?}");
             check_output(&outs[0], &data);
             assert!(seen.iter().any(|s| s.paused && s.position_frames == 0));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 读取范围第一次覆盖到文件偏移 `at` 时停顿一次 `stall`（模拟硬盘唤醒、网络共享抖动），与每次
+    /// 读多少无关；`stall` 为 `None` 时一直卡住，直到通道关闭（之后按读取错误返回）。
+    struct Stalling {
+        path: PathBuf,
+        at: u64,
+        stall: Option<Duration>,
+        gate: Option<Receiver<()>>,
+    }
+
+    struct StallReader {
+        file: File,
+        pos: u64,
+        at: u64,
+        stall: Option<Duration>,
+        gate: Option<Receiver<()>>,
+        stalled: bool,
+    }
+
+    impl Read for StallReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if !self.stalled && self.pos + buf.len() as u64 > self.at {
+                self.stalled = true;
+                match (self.stall, &self.gate) {
+                    (Some(d), _) => std::thread::sleep(d),
+                    (None, Some(g)) => {
+                        if g.recv().is_err() {
+                            return Err(io::Error::other("停顿的读取已放弃"));
+                        }
+                    }
+                    (None, None) => {}
+                }
+            }
+            let n = self.file.read(buf)?;
+            self.pos += n as u64;
+            Ok(n)
+        }
+    }
+
+    impl Seek for StallReader {
+        fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+            self.pos = self.file.seek(pos)?;
+            Ok(self.pos)
+        }
+    }
+
+    impl TrackSource for Stalling {
+        type Reader = StallReader;
+
+        fn count(&self) -> u32 {
+            1
+        }
+
+        fn open(&mut self, _: u32) -> io::Result<StallReader> {
+            Ok(StallReader {
+                file: File::open(&self.path)?,
+                pos: 0,
+                at: self.at,
+                stall: self.stall,
+                gate: self.gate.take(),
+                stalled: false,
+            })
+        }
+    }
+
+    /// 预读：存储在播放中停顿 1.2 s（超过 768 kHz 下 0.5 s 的 PCM 队列）。读取线程在停顿前已把
+    /// 10 MiB（约 1.7 s 音频）读入预读缓冲，解码照常进行：不欠载，逐字节一致，生产端没有长时间
+    /// 等待存储。此前生产端同步读文件，停顿会让 0.5 s 的队列取空。
+    #[test]
+    fn storage_stall_is_absorbed_by_read_ahead() {
+        let dir = track_dir("stall");
+        let path = dir.join("stall768.wav");
+        assert!(crate::signal::write_test_wav(&path, 768_000, 2, 32, 1_536_000).is_ok());
+        let data = data_chunk(&std::fs::read(&path).unwrap_or_default());
+        let mut b = backend(&ALL, FakeDevice::Clock);
+        let mut source = Stalling {
+            path,
+            at: 10 << 20,
+            stall: Some(Duration::from_millis(1200)),
+            gate: None,
+        };
+        let r = play_source(&mut b, &mut res_or_panic(), &mut source);
+        assert!(r.finished, "{}", r.summary());
+        let outs = b.outputs();
+        check_output(&outs[0], &data);
+        assert_eq!(outs[0].report.underrun_events, 0, "{}", r.summary());
+        assert_eq!(r.input.buffer_bytes, crate::READ_AHEAD_BYTES);
+        assert!(r.input.waits >= 1, "曲目开头至少等一次读取线程");
+        assert!(
+            r.input.wait_longest < Duration::from_millis(600),
+            "{}",
+            r.summary()
+        );
+        assert!(r.summary().contains("读取：预读缓冲 16384 KiB"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 预读：存储卡住（读取一直不返回）时，生产端不卡在读取里，停止命令立即生效；卡住的读取线程
+    /// 被作废，之后返回时不影响任何状态。此前生产端同步读文件，会一直卡在这次读取里。
+    #[test]
+    fn stop_works_while_storage_is_stuck() {
+        let dir = track_dir("stuck");
+        let path = dir.join("stuck.wav");
+        assert!(crate::signal::write_test_wav(&path, 44_100, 2, 16, 441_000).is_ok());
+        for at in [0, 1 << 20] {
+            let (gate_tx, gate_rx) = channel();
+            let mut source = Stalling {
+                path: path.clone(),
+                at,
+                stall: None,
+                gate: Some(gate_rx),
+            };
+            let mut b = backend(&ALL, FakeDevice::Clock);
+            let (tx, rx) = command_channel();
+            let stopper = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                let _ = tx.send(Command::Stop);
+            });
+            let t = Instant::now();
+            let r = play_with(
+                &mut b,
+                &mut res_or_panic(),
+                &mut source,
+                PlayControl {
+                    on_line: &mut |_| {},
+                    stop: None,
+                    commands: Some(&rx),
+                    first: 0,
+                    on_status: None,
+                },
+            );
+            let took = t.elapsed();
+            assert!(stopper.join().is_ok());
+            assert!(r.interrupted && !r.finished, "{}", r.summary());
+            assert!(took < Duration::from_secs(2), "停顿于 {at}：{took:?}");
+            assert_eq!(r.protocol_errors, 0, "{}", r.summary());
+            // 放开卡住的读取：旧读取线程发现已作废后退出。
+            drop(gate_tx);
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
