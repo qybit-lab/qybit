@@ -44,6 +44,9 @@ pub struct AlsaBackend<O: Opener, P: ThreadPriority + Clone + Send + 'static> {
     pub forced: Option<AlsaFormat>,
     pub period_ms: u32,
     pub periods: u32,
+    /// 生产端（解码线程）的优先级提升（[`Backend::producer_priority`]），应低于 `priority`；
+    /// 为 `None` 时不提升。
+    pub producer: Option<P>,
 }
 
 impl<O: Opener, P: ThreadPriority + Clone + Send + 'static> AlsaBackend<O, P> {
@@ -55,7 +58,14 @@ impl<O: Opener, P: ThreadPriority + Clone + Send + 'static> AlsaBackend<O, P> {
             forced: None,
             period_ms: PERIOD_MS,
             periods: PERIODS,
+            producer: None,
         }
+    }
+
+    /// 同时提升生产端（解码线程）的优先级，见 [`Self::producer`]。
+    pub fn with_producer_priority(mut self, producer: P) -> Self {
+        self.producer = Some(producer);
+        self
     }
 }
 
@@ -123,6 +133,12 @@ fn failure(source: &SourceFormat, attempts: Vec<Attempt>, message: String) -> Op
 impl<O: Opener, P: ThreadPriority + Clone + Send + 'static> Backend for AlsaBackend<O, P> {
     type Attempt = Attempt;
     type Pending = AlsaPending<O::Pcm, P>;
+
+    fn producer_priority(&mut self) -> Option<Box<dyn ThreadPriority>> {
+        self.producer
+            .clone()
+            .map(|p| Box::new(p) as Box<dyn ThreadPriority>)
+    }
 
     fn open(&mut self, source: &SourceFormat) -> Result<Self::Pending, OpenFailure> {
         let hw = match check_device_name(&self.device) {

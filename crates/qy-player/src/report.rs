@@ -319,6 +319,9 @@ pub struct PlaybackReport<A> {
     pub producer_wakeups: u64,
     /// 读取（预读）统计。
     pub input: InputStats,
+    /// 生产端（解码线程）的优先级提升（[`crate::Backend::producer_priority`]）；后端不提供时为
+    /// `None`。
+    pub producer_priority: Option<crate::render::PriorityRecord>,
 }
 
 /// 读取统计：生产端取数时预读缓冲已空、等待读取线程的次数与时长。每首曲目开头与每次定位后的
@@ -368,6 +371,7 @@ impl<A> Default for PlaybackReport<A> {
             protocol_errors: 0,
             producer_wakeups: 0,
             input: InputStats::default(),
+            producer_priority: None,
         }
     }
 }
@@ -717,6 +721,18 @@ impl<A: AttemptRecord> PlaybackReport<A> {
                     }
                 }
             }
+        }
+        if let Some(p) = &self.producer_priority {
+            let reg = match p.registered {
+                Ok(()) => "成功".to_string(),
+                Err(c) => format!("失败（{c}），按普通优先级解码"),
+            };
+            let rev = match p.reverted {
+                None => String::new(),
+                Some(Ok(())) => "，已撤销".to_string(),
+                Some(Err(c)) => format!("，撤销失败（{c}）"),
+            };
+            let _ = writeln!(o, "生产端（解码线程）{}：注册{reg}{rev}", p.label);
         }
         let i = &self.input;
         let _ = writeln!(

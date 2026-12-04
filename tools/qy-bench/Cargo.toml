@@ -17,5 +17,9 @@ qy-player = { workspace = true, features = ["test-support"] }
 # 按固定种子生成的基准文件（确定的样本、WAV 与 FLAC 编码）。
 qy-gen-fixtures = { path = "../qy-gen-fixtures" }
 
+# 优化 2 的压力测量：渲染线程与生产端的真实实时调度（Linux）。
+[target.'cfg(target_os = "linux")'.dependencies]
+qy-host-alsa.workspace = true
+
 [lints]
 workspace = true

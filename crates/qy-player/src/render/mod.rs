@@ -165,6 +165,20 @@ pub trait ThreadPriority {
     fn revert(&mut self) -> Result<(), ErrorCode>;
 }
 
+impl<T: ThreadPriority + ?Sized> ThreadPriority for Box<T> {
+    fn label(&self) -> &'static str {
+        (**self).label()
+    }
+
+    fn register(&mut self) -> Result<(), ErrorCode> {
+        (**self).register()
+    }
+
+    fn revert(&mut self) -> Result<(), ErrorCode> {
+        (**self).revert()
+    }
+}
+
 /// 优先级注册与撤销结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PriorityRecord {
