@@ -191,7 +191,17 @@ M2 T5 之后陆续加入了定位（S1）、文件头识别（E3）、读取跳�
 | FLAC `between_points`：`clamp` 上界 `n.1 - 1` | → `+` / `/` | 上界差 1，落点相同 |
 | FLAC `settle`：`total_samples == 0 \|\| jumps >= 上限` | `\|\|` → `&&` | 总样本数未知时只能按表定位；两点之间插值的第一次试探就落在含目标的帧上，走不到这个判断（手工套用后同一测试的跳转次数与落点不变） |
 
-`probe_step`、`probed`、`guess` 中还有 20 余个与上界、假同步、读到文件末尾相关的存活，以及 `qy-pcm-format`、`qy-core` 中的增量，本次未逐个分析，留待下次复查。
+`probe_step`、`probed`、`guess` 中还有 20 余个与上界、假同步、读到文件末尾相关的存活，以及 `qy-pcm-format` 中的增量，本次未逐个分析，留待下次复查。
+
+**qy-core（2026-12-04）**：65 个存活中，有行为意义的缺口补了测试：
+
+- 定位回报的请求编号：同一代次、编号不对的 `SeekDone` / `SeekFailed` 必须作废。新增 `jumps.rs` 的 `seek_reply_for_another_request_is_stale`，手工把编号检查改为恒真时失败。
+- `magic_matches`、`Identify::is_mine` / `map_detail`、`Decoder` 可选方法的默认实现、`JumpFault` 的说明文字：测试原先都在别的 crate，qy-core 的变异作业不运行它们。新增 `tests/identify.rs`。
+- 浮点转整数时续用整数设备（`Options::reuse_converted`、`Engine::converting`）：只在 `ReusePolicy::Accepts` 下生效，而模拟宿主用 `Identical`。新增 `tests/float_reuse.rs`。
+
+只用 qy-core 自己的测试，对这些函数复测：57 个变异中 44 个被杀、12 个不可编译、1 个存活。存活的是 `reuse_converted` 中“设备接受且能力检查通过”的 `&&` → `||`：测试的配置下能力检查总能通过，两者结果相同。
+
+其余未补的存活中，`Core::poll` 的步数预算、`step` 中 `preroll > 0`、`output_or_configure` 中 `discard > 0` 为等价变异（加 0 帧、丢弃 0 帧），`core_handle` 的计数与 3.4 节相同不可达；`playing_progress` / `on_output` 中定位起点的判断、`PlaybackPlan` 中 DSD 的显示文字、各统计计数只影响显示与统计，留待下次复查。
 
 ## 4. 场景 fuzz
 
