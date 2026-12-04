@@ -12,8 +12,12 @@
 //! | 均匀，无定位表 | 2 | 1 |
 //! | 均匀，定位表每 10 秒一点 | 4 | 3 |
 //! | 静音与噪声每 7 秒交替，无表 | 10 | 9 |
-//! | 静音与噪声每 7 秒交替，有表 | 11 | 10 |
+//! | 静音与噪声每 7 秒交替，有表 | 11 | 10 → 9（12-04） |
 //! | 静音与噪声每 30 秒交替，无表 | 12 | 11 |
+//! | 静音与噪声每 30 秒交替，有表 | — | 9 → 8（12-04） |
+//! | 静音开头，无表 / 有表 | — | 16 → 18 / 17（12-04，平均 9.23 → 5.17 / 5.35 → 4.85） |
+//!
+//! 2026-12-04：确认了第一帧之后的下界时，无上界的外推改按第一帧到下界的平均码率（见 `quiet_start`）。
 //!
 //! 跳转次数含 `Decoder::seek` 本身。码率变化的文件另限平均跳转次数（估计变差时最多次数常常不变）。
 //! 每个文件都按两种方式读取：一次读到文件末尾，以及像核心的输入窗口那样每次只多读 3000 字节
@@ -279,7 +283,7 @@ fn uniform_bitrate() {
 fn varying_bitrate() {
     // (每段秒数, 无表 最多 / 平均跳转, 有表 最多 / 平均跳转)。平均次数反映按样本号估计位置的好坏：
     // 估计变差时最多次数常常不变，平均次数会上升。
-    for (seg, no_table, table) in [(7, (9, 4.70), (10, 4.13)), (30, (11, 4.73), (9, 3.85))] {
+    for (seg, no_table, table) in [(7, (9, 4.70), (9, 4.05)), (30, (11, 4.73), (8, 3.77))] {
         let s = source(Some(seg));
         let f = encode(&s);
         let (max, mean, landing) = run(&format!("静音与噪声每 {seg} 秒交替，无表"), &f, &s);
@@ -301,6 +305,72 @@ fn varying_bitrate() {
         );
         assert!(landing <= landing_limit(&t), "落点最远 {landing} 字节");
     }
+}
+
+/// 静音开头（偶数段静音、奇数段噪声，每段 7 秒）：第一帧极短，按它外推的每样本字节数远小于后面
+/// 的噪声段。确认了第一帧之后的下界时改按第一帧到下界的平均码率外推（2026-12-04 起；此前无表时
+/// 最多 16 次、平均 9.23 次，有表时最多 17 次、平均 5.35 次）。最坏的目标在静音段之后的噪声段
+/// 开头：按样本号插值的位置偏前，下界每次只前进一小段。
+#[test]
+fn quiet_start() {
+    let mut s = source(None);
+    for (k, c) in s.chunks_mut(RATE as usize * CHANNELS * 7).enumerate() {
+        if k % 2 == 0 {
+            c.fill(0);
+        }
+    }
+    let f = encode(&s);
+    let (max, mean, landing) = run("静音开头，无表", &f, &s);
+    assert!(max <= 18, "静音开头，无表：最多跳转 {max} 次");
+    assert!(
+        mean <= 5.17 + 0.005,
+        "静音开头，无表：平均跳转 {mean:.2} 次"
+    );
+    assert!(landing <= landing_limit(&f), "落点最远 {landing} 字节");
+    let t = with_table(&f, 10 * u64::from(RATE), false);
+    let (max, mean, landing) = run("静音开头，有表", &t, &s);
+    assert!(max <= 17, "静音开头，有表：最多跳转 {max} 次");
+    assert!(
+        mean <= 4.85 + 0.005,
+        "静音开头，有表：平均跳转 {mean:.2} 次"
+    );
+    assert!(landing <= landing_limit(&t), "落点最远 {landing} 字节");
+}
+
+/// 在 STREAMINFO 之后插入 `bytes` 字节的 PADDING 块（§8.3），模拟嵌入封面等大块元数据：第一帧
+/// 远离文件开头。
+fn with_padding(file: &[u8], bytes: usize) -> Vec<u8> {
+    const META: usize = 4 + 4 + 34;
+    assert_ne!(file[4] & 0x80, 0, "STREAMINFO 是唯一的元数据块");
+    let mut out = file[..4].to_vec();
+    out.push(0x00); // STREAMINFO 不再是最后一块
+    out.extend_from_slice(&file[5..META]);
+    out.push(0x80 | 1);
+    out.extend_from_slice(&(bytes as u32).to_be_bytes()[1..]);
+    out.resize(out.len() + bytes, 0);
+    out.extend_from_slice(&file[META..]);
+    out
+}
+
+/// 第一帧之前有 1 MiB 元数据（如封面）：位置估计按相对第一帧的偏移计算，跳转次数与没有元数据时
+/// 相同。
+#[test]
+fn large_metadata_before_frames() {
+    let mut s = source(None);
+    for (k, c) in s.chunks_mut(RATE as usize * CHANNELS * 7).enumerate() {
+        if k % 2 == 0 {
+            c.fill(0);
+        }
+    }
+    let plain = encode(&s);
+    let f = with_padding(&plain, 1 << 20);
+    let (max, mean, _) = run("静音开头，1 MiB 元数据", &f, &s);
+    let (max0, mean0, _) = run("静音开头", &plain, &s);
+    assert_eq!(max, max0, "最多跳转次数与没有元数据时不同");
+    assert!(
+        (mean - mean0).abs() < 1e-9,
+        "平均跳转 {mean:.2} 次，没有元数据时 {mean0:.2} 次"
+    );
 }
 
 /// 定位表写错（各点的偏移互相错位）：表不可信，只决定到哪里试探，送出的样本仍从目标帧开始；
@@ -396,5 +466,246 @@ fn seek_table_read_in_pieces() {
         );
         // 每秒一个点：目标前后两点之间插值，读表一次、落点一次。
         assert!(whole.jumps <= 3, "定位到 {target}：跳转 {} 次", whole.jumps);
+    }
+}
+
+// ---- 边界情形：定位之后一直解码到结束 ----
+
+/// 定位之后一直解码到结束的结果。
+struct Played {
+    /// 跳转次数（含 `seek` 本身）。
+    jumps: u32,
+    /// 定位后送出的全部样本（交错）。
+    out: Vec<i32>,
+    /// 结束方式：`Ok` 为码流正常结束，`Err` 为解码错误。
+    end: Result<(), qy_core::DecodeError>,
+}
+
+/// 同 [`seek`]，但送出样本后继续解码到码流结束或出错，收集送出的全部样本。源结束后仍要输入、
+/// 输入窗口装满仍缺输入（核心会报错）或跳转超过 `MAX_SEEK_JUMPS` 加读表与落点两次时测试失败。
+fn play(file: &[u8], chunk: usize, target: u64) -> Played {
+    let mut d = decoder();
+    let mut feed = Feed::new(file, chunk);
+    loop {
+        let (input, eof) = feed.input();
+        match d.decode(input, eof) {
+            Ok(p) => {
+                feed.consume(p.consumed);
+                match p.status {
+                    Status::Frames(_) => break,
+                    Status::NeedInput => feed.grow(),
+                    _ => {}
+                }
+            }
+            Err(e) => panic!("文件头：{e:?}"),
+        }
+    }
+    match d.seek(target) {
+        Ok(at) => feed.jump(at),
+        Err(e) => panic!("定位到 {target}：{e:?}"),
+    }
+    let (mut jumps, mut out) = (1u32, Vec::new());
+    for _ in 0..10_000_000 {
+        let (input, eof) = feed.input();
+        let p = match d.decode(input, eof) {
+            Ok(p) => p,
+            Err(e) => {
+                return Played {
+                    jumps,
+                    out,
+                    end: Err(e),
+                };
+            }
+        };
+        if let Some(at) = d.seek_request() {
+            feed.jump(at);
+            jumps += 1;
+            assert!(jumps <= 34, "定位到 {target}：跳转超过上限");
+            continue;
+        }
+        feed.consume(p.consumed);
+        match p.status {
+            Status::Frames(n) => {
+                assert!(n > 0, "定位到 {target}：送出 0 帧");
+                out.extend_from_slice(&d.pcm()[..n * CHANNELS]);
+                d.release(n);
+            }
+            Status::End => {
+                return Played {
+                    jumps,
+                    out,
+                    end: Ok(()),
+                };
+            }
+            Status::NeedInput => {
+                assert!(
+                    !eof,
+                    "定位到 {target}（每次读 {chunk} 字节）：源已结束仍要输入"
+                );
+                assert!(
+                    feed.have < Capacity::DESKTOP.input_window,
+                    "定位到 {target}（每次读 {chunk} 字节）：输入窗口已满仍缺输入"
+                );
+                feed.grow();
+            }
+            Status::NeedOutput => {}
+        }
+    }
+    panic!("定位到 {target}：没有结束");
+}
+
+/// 基准编码器的块大小。
+const BLOCK: u64 = 4096;
+
+/// 最后几秒内的目标，含恰在帧边界上的（帧的第一个样本、前一帧的最后一个样本）：试探落在目标
+/// 前一帧上时，那帧不含目标；落在含目标的帧上时就地送出。之后解码到码流结束，送出的样本与源
+/// 从目标起完全相同，并正常结束（已解样本数与声明的总数一致）。离末尾近时试探常常越过最后一帧，
+/// 上界由“到源末尾也没有帧”确定。跳转次数上限取 2026-12-04 实测值。
+#[test]
+fn targets_near_the_end_play_to_the_end() {
+    for (seg, cap) in [(None, 1), (Some(7), 8)] {
+        let s = source(seg);
+        let f = encode(&s);
+        let total = (s.len() / CHANNELS) as u64;
+        let last = total / BLOCK * BLOCK;
+        let mut targets = Vec::new();
+        for k in 0..8 {
+            let b = last - k * BLOCK;
+            targets.extend([b, b - 1, b + 1]);
+        }
+        targets.extend([total - 1, total - 2, total - 3 * u64::from(RATE) + 777]);
+        let mut max = 0;
+        for chunk in CHUNKS {
+            for &target in targets.iter().filter(|&&t| t < total) {
+                let p = play(&f, chunk, target);
+                assert_eq!(
+                    p.end,
+                    Ok(()),
+                    "{seg:?}：定位到 {target}（每次读 {chunk} 字节）"
+                );
+                let at = target as usize * CHANNELS;
+                assert!(
+                    p.out == s[at..],
+                    "{seg:?}：定位到 {target}（每次读 {chunk} 字节）：送出 {} 个样本，与源不同",
+                    p.out.len()
+                );
+                max = max.max(p.jumps);
+            }
+        }
+        println!("{seg:?}：末尾附近最多跳转 {max} 次");
+        assert!(max <= cap, "{seg:?}：末尾附近最多跳转 {max} 次");
+    }
+}
+
+/// 送出的样本必须是源从目标起的一段前缀（之后出错时可以较短）。
+fn assert_prefix(p: &Played, s: &[i32], target: u64, what: &str) {
+    let at = target as usize * CHANNELS;
+    assert!(
+        p.out.len() <= s.len() - at && p.out == s[at..at + p.out.len()],
+        "{what}：定位到 {target}：送出的 {} 个样本不是源从目标起的样本",
+        p.out.len()
+    );
+}
+
+/// 文件在最后一帧中间被截断（声明的总样本数不变）：试探在源末尾读到的不完整帧不是帧（不能等
+/// 更多输入），继续向后找。目标在截断处之前时送出的样本与源相同，到截断处报告错误；目标在被截掉
+/// 的部分时不送出样本，报告错误。
+#[test]
+fn truncated_file() {
+    // 第二个文件只有第一帧与最后 4 帧是噪声，其余为静音：按第一帧估计的位置远超文件末尾，二分
+    // 从文件末尾一侧逼近，有些试探落在倒数第二帧中、从那里找到被截断的最后一帧的同步码，帧在源
+    // 末尾不完整（2026-12-04 按尾部长度试出，共 26 次）。
+    let mut shaped = source(None);
+    let n = shaped.len();
+    shaped[BLOCK as usize * CHANNELS..n - 4 * BLOCK as usize * CHANNELS].fill(0);
+    for s in [source(Some(7)), shaped] {
+        let f = encode(&s);
+        let cut = &f[..f.len() - 3000];
+        let total = (s.len() / CHANNELS) as u64;
+        let mut targets = vec![total / 2, total - 2 * u64::from(RATE), total - 2, total - 1];
+        targets.extend((1..=24).map(|k| total - k * 977));
+        for chunk in CHUNKS {
+            for &target in &targets {
+                let what = format!("截断（每次读 {chunk} 字节）");
+                let p = play(cut, chunk, target);
+                assert!(p.end.is_err(), "{what}：定位到 {target}：没有报告截断");
+                assert_prefix(&p, &s, target, &what);
+                if target < total - BLOCK {
+                    assert!(!p.out.is_empty(), "{what}：定位到 {target}：没有送出样本");
+                }
+            }
+        }
+    }
+}
+
+/// 每帧的字节（完整解码时每次产出的帧从本次调用的输入开头开始；第一帧在元数据之后）。
+fn frames_of(f: &[u8]) -> Vec<&[u8]> {
+    const META: usize = 4 + 4 + 34;
+    let mut d = decoder();
+    let (mut pos, mut starts) = (0usize, Vec::new());
+    loop {
+        let p = match d.decode(&f[pos..], true) {
+            Ok(p) => p,
+            Err(e) => panic!("{e:?}"),
+        };
+        if let Status::Frames(n) = p.status {
+            starts.push(pos.max(META));
+            d.release(n);
+        }
+        if p.status == Status::End {
+            break;
+        }
+        pos += p.consumed;
+    }
+    starts.push(f.len());
+    starts.windows(2).map(|w| &f[w[0]..w[1]]).collect()
+}
+
+/// 帧顺序错乱（每帧完整、校验和正确，只是帧号不再递增）：中间约 20 秒的帧倒序排列；按固定种子
+/// 打乱全部帧；两段相距很远的帧互换。定位不得崩溃或死循环，跳转次数受上限约束；送出的样本只能是
+/// 源中目标处的样本，发现帧号不连续时报错。
+#[test]
+fn frames_out_of_order() {
+    const META: usize = 4 + 4 + 34;
+    let s = source(Some(7));
+    let f = encode(&s);
+    let frames = frames_of(&f);
+    let n = frames.len();
+    let (a, b) = (n / 3, n * 2 / 3);
+    let reversed: Vec<usize> = (0..a).chain((a..b).rev()).chain(b..n).collect();
+    // 第一帧不动（定位前要先解出它）；其余按线性同余发生器打乱（Fisher–Yates）。
+    let mut shuffled: Vec<usize> = (0..n).collect();
+    let mut x = 12_345u64;
+    for k in (2..n).rev() {
+        x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        let j = 1 + (x >> 33) as usize % k;
+        shuffled.swap(k, j);
+    }
+    let mut swapped: Vec<usize> = (0..n).collect();
+    for k in 0..20 {
+        swapped.swap(n / 10 + k, n * 8 / 10 + k);
+    }
+    let total = (s.len() / CHANNELS) as u64;
+    for (name, order) in [
+        ("倒序", reversed),
+        ("打乱", shuffled),
+        ("远距离互换", swapped),
+    ] {
+        let mut bad = f[..META].to_vec();
+        for &k in &order {
+            bad.extend_from_slice(frames[k]);
+        }
+        assert_eq!(bad.len(), f.len());
+        let mut max = 0;
+        for chunk in CHUNKS {
+            for k in 0..TARGETS {
+                let target = (total * k / TARGETS + k * 997 % 4096).min(total - 1);
+                let what = format!("帧顺序错乱：{name}（每次读 {chunk} 字节）");
+                let p = play(&bad, chunk, target);
+                assert_prefix(&p, &s, target, &what);
+                max = max.max(p.jumps);
+            }
+        }
+        println!("帧顺序错乱：{name}：最多跳转 {max} 次");
     }
 }
