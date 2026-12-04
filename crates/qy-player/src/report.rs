@@ -317,6 +317,31 @@ pub struct PlaybackReport<A> {
     pub protocol_errors: u32,
     /// 生产端休眠后被唤醒的次数（L1：渲染线程、命令或到期唤醒；含操作系统的虚假唤醒）。
     pub producer_wakeups: u64,
+    /// 读取（预读）统计。
+    pub input: InputStats,
+}
+
+/// 读取统计：生产端取数时预读缓冲已空、等待读取线程的次数与时长。每首曲目开头与每次定位后的
+/// 第一次读取通常要等一次（读取线程刚开始读）；播放中的长等待说明存储慢于播放，预读已耗尽。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InputStats {
+    /// 预读缓冲大小（字节）。
+    pub buffer_bytes: usize,
+    /// 等待读取线程的次数（读取与定位）。
+    pub waits: u64,
+    /// 累计等待时长。
+    pub wait_total: std::time::Duration,
+    /// 最长一次等待。
+    pub wait_longest: std::time::Duration,
+}
+
+impl InputStats {
+    /// 记一次等待读取线程的请求完成。
+    pub fn note_wait(&mut self, waited: std::time::Duration) {
+        self.waits = self.waits.saturating_add(1);
+        self.wait_total = self.wait_total.saturating_add(waited);
+        self.wait_longest = self.wait_longest.max(waited);
+    }
 }
 
 impl<A> Default for PlaybackReport<A> {
@@ -342,6 +367,7 @@ impl<A> Default for PlaybackReport<A> {
             parse_jumps: Vec::new(),
             protocol_errors: 0,
             producer_wakeups: 0,
+            input: InputStats::default(),
         }
     }
 }
@@ -692,6 +718,15 @@ impl<A: AttemptRecord> PlaybackReport<A> {
                 }
             }
         }
+        let i = &self.input;
+        let _ = writeln!(
+            o,
+            "读取：预读缓冲 {} KiB，等待存储 {} 次，共 {} ms，最长 {} ms",
+            i.buffer_bytes / 1024,
+            i.waits,
+            i.wait_total.as_millis(),
+            i.wait_longest.as_millis()
+        );
         for f in &self.open_failures {
             let _ = writeln!(o, "打开失败：{}", f.message);
             negotiation_text(&mut o, &f.negotiation);

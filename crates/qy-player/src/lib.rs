@@ -3,6 +3,8 @@
 //! 各平台宿主（WASAPI、ALSA）共用的部分：
 //! - [`HostResources`]：输入窗口、解码工作区、pack 暂存区与设备帧队列按配置档（桌面为
 //!   `qy_codec_auto::profile::DESKTOP`，不含 `flac` 特性时为 `DESKTOP_WAV`）按需组装、在启动时一次性分配，整程序复用（与模拟宿主同一契约）；
+//! - [`input`]：预读：每首曲目一个读取线程，把文件提前读入启动时分配一次的缓冲，存储停顿时
+//!   解码照常进行；
 //! - [`player`]：生产端播放驱动：执行 `qy_core::engine` 的宿主操作（读文件、开关设备），
 //!   播放规则由引擎负责（M3 T1），对输出后端泛型；
 //! - [`backend`]：后端 trait；
@@ -14,6 +16,7 @@
 
 pub mod assembly;
 pub mod backend;
+pub mod input;
 pub mod player;
 pub mod render;
 pub mod report;
@@ -24,12 +27,13 @@ pub mod testing;
 
 pub use assembly::{Builtin, Formats, Probe, TrackInfo};
 pub use backend::{Backend, PendingStream, RunningStream};
+pub use input::READ_AHEAD_BYTES;
 pub use player::{
     Command, CommandReceiver, CommandSender, PlayControl, STATUS_INTERVAL, Status, TrackSource,
     command_channel, play, play_source, play_with,
 };
 pub use report::{
-    AppliedParams, AttemptRecord, Evidence, Negotiation, OpenFailure, PhysicalSpeakers,
+    AppliedParams, AttemptRecord, Evidence, InputStats, Negotiation, OpenFailure, PhysicalSpeakers,
     PlaybackReport, RateProbe, StreamReport, Submission, dsd_name, dsd_rate_text,
     dsd_transport_text, encoding_text, fault_text, lossy_track_text, source_bits_text,
     source_rate_text,
@@ -174,6 +178,8 @@ pub struct HostResources<D: Decoder + Resources = AutoDecoder> {
     pub consumer: Option<FrameConsumer>,
     pub profile: Profile,
     ring_generation: u64,
+    /// 预读缓冲（[`input::READ_AHEAD_BYTES`]，启动时一次分配，整程序复用）。
+    pub(crate) input: input::ReadAhead,
 }
 
 impl HostResources {
@@ -224,6 +230,7 @@ impl<D: Decoder + Resources> HostResources<D> {
             consumer: Some(consumer),
             profile,
             ring_generation: 0,
+            input: input::ReadAhead::new(input::READ_AHEAD_BYTES),
         })
     }
 

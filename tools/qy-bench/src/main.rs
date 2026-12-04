@@ -130,6 +130,14 @@ fn e2e(seconds: f64) -> i32 {
                 ..ReadDelay::default()
             },
         ),
+        (
+            "每 16 MiB 停顿 2 s",
+            ReadDelay {
+                stall_every_bytes: 16 << 20,
+                stall: Duration::from_secs(2),
+                ..ReadDelay::default()
+            },
+        ),
     ];
     println!(
         "端到端（qy-player → 引擎 → 解码 → pack → 队列 → 整包渲染循环 → 按真实时间消费的假设备，每 10 ms 一包），每项 {seconds} 秒"
