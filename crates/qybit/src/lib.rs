@@ -269,7 +269,8 @@ fn run_platform<F: Formats>(formats: &F, cmd: Command) -> ExitCode {
             if let Some(h) = playback_hint(&device) {
                 println!("{h}");
             }
-            let mut backend = AlsaBackend::new(device, KernelOpener, RtPriority::default());
+            let mut backend = AlsaBackend::new(device, KernelOpener, RtPriority::default())
+                .with_producer_priority(RtPriority::producer());
             let stop = interrupt_flag(qy_host_alsa::linux::interrupt::install());
             let report = play_live(&mut backend, &mut res, &files, stop);
             if let Some(g) = guard {

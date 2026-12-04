@@ -660,10 +660,18 @@ pub struct FakeBackend<N: Negotiator = SimpleNegotiator> {
     /// 第 n 个流在第 k 次 get_buffer / write 时报告设备失效。
     pub invalidate: Option<(usize, u64)>,
     pub priority: FakePriority,
+    /// 渲染线程改用这里创建的优先级（在渲染线程内调用；基准用真实的实时调度）。为 `None` 时用
+    /// [`Self::priority`]。
+    pub render_priority: Option<PriorityFactory>,
+    /// 生产端优先级（[`Backend::producer_priority`]）；为 `None` 时不提升。
+    pub producer_priority: Option<PriorityFactory>,
     pub device: FakeDevice,
     pub negotiator: N,
     opened: usize,
 }
+
+/// 在调用线程创建优先级提升的工厂。
+pub type PriorityFactory = Arc<dyn Fn() -> Box<dyn ThreadPriority> + Send + Sync>;
 
 impl FakeBackend<SimpleNegotiator> {
     pub fn new(supported: &[(u8, u8)]) -> Self {
@@ -678,6 +686,8 @@ impl<N: Negotiator> FakeBackend<N> {
             outputs: Arc::default(),
             invalidate: None,
             priority: FakePriority::default(),
+            render_priority: None,
+            producer_priority: None,
             device: FakeDevice::Packet,
             negotiator,
             opened: 0,
@@ -695,6 +705,7 @@ pub struct FakePending<A> {
     outputs: Arc<Mutex<Vec<FakeOutput>>>,
     fail_at: Option<u64>,
     priority: FakePriority,
+    render_priority: Option<PriorityFactory>,
     device: FakeDevice,
 }
 
@@ -714,8 +725,13 @@ impl<N: Negotiator> Backend for FakeBackend<N> {
             outputs: Arc::clone(&self.outputs),
             fail_at: self.invalidate.and_then(|(n, k)| (n == index).then_some(k)),
             priority: self.priority.clone(),
+            render_priority: self.render_priority.clone(),
             device: self.device,
         })
+    }
+
+    fn producer_priority(&mut self) -> Option<Box<dyn ThreadPriority>> {
+        self.producer_priority.as_ref().map(|make| make())
     }
 }
 
@@ -745,11 +761,16 @@ impl<A: AttemptRecord> PendingStream for FakePending<A> {
     fn start(self, mut consumer: FrameConsumer, ctl: Arc<RenderControl>) -> FakeRunning {
         let format = self.format;
         let outputs = self.outputs;
-        let mut priority = self.priority;
+        let fake = self.priority;
+        let render_priority = self.render_priority;
         let fail_at = self.fail_at;
         let block_align = usize::from(format.block_align());
         let device = self.device;
         FakeRunning(std::thread::spawn(move || {
+            let mut priority: Box<dyn ThreadPriority> = match render_priority {
+                Some(make) => make(),
+                None => Box::new(fake),
+            };
             let (report, rendered, calls, write_calls) = match device {
                 FakeDevice::Packet | FakeDevice::Clock => {
                     let buffer_frames = format.sample_rate() / 100;

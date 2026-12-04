@@ -8,7 +8,7 @@ use std::sync::Arc;
 use qy_core::{DeviceFormat, SourceFormat};
 use qy_pcm_format::ring::FrameConsumer;
 
-use crate::render::{RenderControl, RenderReport};
+use crate::render::{RenderControl, RenderReport, ThreadPriority};
 use crate::report::{AttemptRecord, Negotiation, OpenFailure, Submission};
 
 /// 已协商成功、尚未开始渲染的流。
@@ -34,4 +34,11 @@ pub trait Backend {
     type Attempt: AttemptRecord;
     type Pending: PendingStream<Attempt = Self::Attempt>;
     fn open(&mut self, source: &SourceFormat) -> Result<Self::Pending, OpenFailure<Self::Attempt>>;
+
+    /// 生产端（解码与 pack 所在的调用线程）的优先级提升。播放驱动在播放开始时于调用线程注册、
+    /// 结束时撤销，结果写入报告；应低于渲染线程（渲染线程只做有界搬运，必须先于生产端得到 CPU）。
+    /// 只作尝试：失败不阻止播放。默认不提升。
+    fn producer_priority(&mut self) -> Option<Box<dyn ThreadPriority>> {
+        None
+    }
 }

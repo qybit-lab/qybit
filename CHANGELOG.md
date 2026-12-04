@@ -30,6 +30,7 @@
 - 读取与解码解耦（预读）：每首曲目一个读取线程，把文件提前读入启动时分配一次的 16 MiB 缓冲（`qy_player::READ_AHEAD_BYTES`），生产端的读取请求直接从缓冲满足。存储停顿（硬盘唤醒、网络共享抖动等）在预读耗尽之前不再造成欠载：端到端基准中 768 kHz / 32 位双声道 WAV“每 4 MiB 停顿 600 ms”从欠载 314 次降到 0，“每 16 MiB 停顿 2 s”从 488 次降到 0（[docs/r1-reliability.md](docs/r1-reliability.md) §6.8）。
 - 存储卡住时（读取一直不返回）停止、切歌等命令照常立即生效，不再卡在那次读取里；卡住的读取线程被作废，之后返回也不影响新曲目。
 - 播放报告新增读取统计 `PlaybackReport::input`（`InputStats`：预读缓冲大小、等待存储的次数、累计与最长等待），摘要多一行“读取：……”。
+- 生产端（解码线程）也提升优先级，低于渲染线程：Linux 用 `SCHED_FIFO` 60（渲染线程 70），Windows 用 MMCSS “Audio”（渲染线程 “Pro Audio”）。只作尝试，结果写入报告（摘要“生产端（解码线程）……”），失败按普通优先级播放；播放结束后撤销。此前只有渲染线程提升，CPU 被大量普通进程占满时解码被饿死：基准中 256 个忙循环线程下 192 kHz / 8 声道 FLAC 从欠载 2263 次降到 0（[docs/r1-reliability.md](docs/r1-reliability.md) §6.9）。
 
 ### 性能
 
@@ -39,11 +40,13 @@
 ### 对外接口：破坏性（下一个版本为 0.2.0）
 
 - `qy_player::TrackSource::Reader` 的约束由 `Read + Seek` 改为 `Read + Seek + Send + 'static`（读取器交给预读线程）。`File`、`Cursor<Vec<u8>>`、`BufReader<File>` 等都满足，不用改；借用数据的读取器（如 `Cursor<&[u8]>`）改为持有数据（`Cursor<Vec<u8>>` 或 `Arc<[u8]>`）。示例 `qy-ext-demo` 不用改即可编译（`scripts/compat-check.py`）。
-- `PlaybackReport` 新增公开字段 `input`：用结构体字面量构造报告的代码需补上该字段（或用 `..Default::default()`）。
+- `PlaybackReport` 新增公开字段 `input` 与 `producer_priority`：用结构体字面量构造报告的代码需补上这两个字段（或用 `..Default::default()`）。
 
 ### 对外接口（新增）
 
 - `qy_player::READ_AHEAD_BYTES`、`qy_player::InputStats`。
+- `Backend::producer_priority`（带默认实现：不提升，已有后端不用改）；`ThreadPriority` 对 `Box<T>` 的实现。
+- `qy-host-alsa`：`RtPriority::producer()`、`PRODUCER_RT_PRIORITY`、`AlsaBackend::with_producer_priority` 与字段 `producer`；`qy-host-wasapi`：`MMCSS_PRODUCER_LABEL`。
 - `qybit::run_args_os(&formats, &[OsString])`；`run_args(&[String])` 不变。
 - `qy_player::Diagnostics::end_notes`（带默认实现）。
 - `FlacDecoder::trailing_data`、`AutoDecoder::trailing_data`。

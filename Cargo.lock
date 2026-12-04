@@ -1084,6 +1084,7 @@ dependencies = [
  "qy-codec-auto",
  "qy-core",
  "qy-gen-fixtures",
+ "qy-host-alsa",
  "qy-pcm-format",
  "qy-player",
 ]
