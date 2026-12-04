@@ -337,6 +337,42 @@ fn quiet_start() {
     assert!(landing <= landing_limit(&t), "落点最远 {landing} 字节");
 }
 
+/// 在 STREAMINFO 之后插入 `bytes` 字节的 PADDING 块（§8.3），模拟嵌入封面等大块元数据：第一帧
+/// 远离文件开头。
+fn with_padding(file: &[u8], bytes: usize) -> Vec<u8> {
+    const META: usize = 4 + 4 + 34;
+    assert_ne!(file[4] & 0x80, 0, "STREAMINFO 是唯一的元数据块");
+    let mut out = file[..4].to_vec();
+    out.push(0x00); // STREAMINFO 不再是最后一块
+    out.extend_from_slice(&file[5..META]);
+    out.push(0x80 | 1);
+    out.extend_from_slice(&(bytes as u32).to_be_bytes()[1..]);
+    out.resize(out.len() + bytes, 0);
+    out.extend_from_slice(&file[META..]);
+    out
+}
+
+/// 第一帧之前有 1 MiB 元数据（如封面）：位置估计按相对第一帧的偏移计算，跳转次数与没有元数据时
+/// 相同。
+#[test]
+fn large_metadata_before_frames() {
+    let mut s = source(None);
+    for (k, c) in s.chunks_mut(RATE as usize * CHANNELS * 7).enumerate() {
+        if k % 2 == 0 {
+            c.fill(0);
+        }
+    }
+    let plain = encode(&s);
+    let f = with_padding(&plain, 1 << 20);
+    let (max, mean, _) = run("静音开头，1 MiB 元数据", &f, &s);
+    let (max0, mean0, _) = run("静音开头", &plain, &s);
+    assert_eq!(max, max0, "最多跳转次数与没有元数据时不同");
+    assert!(
+        (mean - mean0).abs() < 1e-9,
+        "平均跳转 {mean:.2} 次，没有元数据时 {mean0:.2} 次"
+    );
+}
+
 /// 定位表写错（各点的偏移互相错位）：表不可信，只决定到哪里试探，送出的样本仍从目标帧开始；
 /// 代价受跳转上限约束。
 #[test]
