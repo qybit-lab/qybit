@@ -756,6 +756,117 @@ mod mutation_gaps {
     use std::format;
     use std::vec::Vec;
 
+    /// 浮点源只选同一浮点编码的格式（F3），不论它在设备偏好中的位置；没有时无候选。
+    #[test]
+    fn float_candidates_match_encoding() {
+        use crate::SampleEncoding::{Float32, Float64};
+        use AlsaFormat::*;
+        let pref = [S16Le, S32Le, Float64Le, FloatLe];
+        for (e, want) in [(Float32, FloatLe), (Float64, Float64Le)] {
+            let Ok(s) = SourceFormat::float(48_000, ChannelLayout::STEREO, e) else {
+                panic!()
+            };
+            let c: Vec<AlsaFormat> = candidates(&s, &pref).as_slice().collect();
+            assert_eq!(c, [want], "{e:?}");
+            assert!(candidates(&s, &[S16Le, S24Le, S32Le]).is_empty(), "{e:?}");
+        }
+    }
+
+    /// 报告与界面显示的文字：格式显示为 alsa-lib 名称；参数不一致、声道映射与打开错误的说明
+    /// 都带上具体数值或 errno 名称。
+    #[test]
+    fn display_texts() {
+        for f in AlsaFormat::QUERY.into_iter().chain(AlsaFormat::DOP) {
+            assert_eq!(format!("{f}"), f.name());
+        }
+        assert_eq!(format!("{}", AlsaFormat::S24_3Le), "S24_3LE");
+        let mismatch = [
+            (
+                ParamMismatch::Format {
+                    requested: AlsaFormat::S32Le,
+                    applied_code: AlsaFormat::S16Le.code(),
+                },
+                "S16_LE",
+            ),
+            (
+                ParamMismatch::Format {
+                    requested: AlsaFormat::S32Le,
+                    applied_code: 9_999,
+                },
+                "9999",
+            ),
+            (
+                ParamMismatch::Rate {
+                    requested: 44_100,
+                    num: 132_301,
+                    den: 3,
+                },
+                "132301/3",
+            ),
+            (
+                ParamMismatch::Channels {
+                    requested: 2,
+                    applied: 1,
+                },
+                "声道为 1",
+            ),
+            (
+                ParamMismatch::Period {
+                    requested: 1_024,
+                    applied: 940,
+                },
+                "940",
+            ),
+            (
+                ParamMismatch::Buffer {
+                    requested: 8_192,
+                    applied: 7_521,
+                },
+                "7521",
+            ),
+            (ParamMismatch::Resample, "重采样"),
+            (
+                ParamMismatch::SignificantBits {
+                    source: 24,
+                    applied: 20,
+                },
+                "有效位 20",
+            ),
+        ];
+        for (m, key) in mismatch {
+            let t = format!("{m}");
+            assert!(t.contains(key), "{m:?}：{t}");
+        }
+        let chmap = [
+            (ChmapError::Unavailable, "chmap"),
+            (ChmapError::NoMatchingMap, "声道映射"),
+            (ChmapError::PhaseInverse { channel: 3 }, "声道 3"),
+            (
+                ChmapError::UnknownPosition {
+                    channel: 5,
+                    position: 33,
+                },
+                "位置 33",
+            ),
+            (ChmapError::Invalid, "无效"),
+            (ChmapError::ReadBack, "读回"),
+        ];
+        for (e, key) in chmap {
+            let t = format!("{e}");
+            assert!(t.contains(key), "{e:?}：{t}");
+        }
+        let open = [
+            (OpenError::Busy, "EBUSY"),
+            (OpenError::NoDevice, "ENOENT"),
+            (OpenError::Permission, "audio"),
+            (OpenError::Other(22), "errno 22"),
+        ];
+        for (e, key) in open {
+            let t = format!("{e}");
+            assert!(t.contains(key), "{e:?}：{t}");
+        }
+    }
+
     #[test]
     fn candidates_empty_when_no_format_carries_source() {
         assert!(candidates(&src(48_000, 2, 24), &[AlsaFormat::S16Le]).is_empty());

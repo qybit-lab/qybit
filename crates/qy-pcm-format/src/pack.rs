@@ -1071,6 +1071,11 @@ mod tests {
         assert_eq!(pack(&pcm, &le, &mut out), Ok(2));
         let want: std::vec::Vec<u8> = x.iter().flat_map(|b| b.to_le_bytes()).collect();
         assert_eq!(&out[..], &want[..]);
+        // 输出只够 1 帧（再多 7 字节也不足一帧）：只写出并报告 1 帧，不动其后的字节。
+        let mut short = [0xAAu8; 15];
+        assert_eq!(pack(&pcm, &le, &mut short), Ok(1));
+        assert_eq!(&short[..8], &want[..8]);
+        assert_eq!(short[8..], [0xAA; 7]);
         let Ok(be) = DeviceFormat::float_layout(48_000, stereo, Float32, Endian::Big) else {
             panic!()
         };
