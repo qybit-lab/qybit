@@ -1081,8 +1081,9 @@ impl FlacDecoder {
         Ok(to)
     }
 
-    /// 下一次试探的位置：已知上界时在上下界之间按样本号插值，否则按第一帧的每样本字节数外推；
-    /// 再向前退两个第一帧长度，使落点之后找到的帧更可能不晚于目标。结果在 [下界, 上界) 内。
+    /// 下一次试探的位置：已知上界时在上下界之间按样本号插值；否则外推，下界已在第一帧之后时按
+    /// 第一帧到下界的平均每样本字节数（第一帧可能是极短的静音帧），还没有时按第一帧的；再向前退
+    /// 两个第一帧长度，使落点之后找到的帧更可能不晚于目标。结果在 [下界, 上界) 内。
     fn guess(&self, s: &Seeking) -> u64 {
         let (lo_off, lo_s) = s.lo;
         let (len, block) = self.nominal.unwrap_or((1, 1));
@@ -1094,7 +1095,12 @@ impl FlacDecoder {
             Some((ho, hs)) if hs > lo_s && ho > lo_off => {
                 u128::from(lo_off) + ahead * u128::from(ho - lo_off) / u128::from(hs - lo_s)
             }
-            _ => u128::from(lo_off) + ahead * len as u128 / block.max(1) as u128,
+            _ => match self.first_frame {
+                Some(f0) if lo_s > 0 && lo_off > f0 => {
+                    u128::from(lo_off) + ahead * u128::from(lo_off - f0) / u128::from(lo_s)
+                }
+                _ => u128::from(lo_off) + ahead * len as u128 / block.max(1) as u128,
+            },
         };
         let g = u64::try_from(est.saturating_sub(2 * len as u128))
             .unwrap_or(u64::MAX)
