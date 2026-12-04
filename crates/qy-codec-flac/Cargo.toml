@@ -27,6 +27,8 @@ required-features = ["test-metrics"]
 # X1：解码器契约测试。
 qy-testkit.workspace = true
 qy-codec-wav.workspace = true
+# 定位效率测试：按固定种子生成长 FLAC（编码器与 libFLAC 交叉核对过，见 docs/r1-reliability.md §6.2）。
+qy-gen-fixtures = { path = "../../tools/qy-gen-fixtures" }
 
 [lints]
 workspace = true

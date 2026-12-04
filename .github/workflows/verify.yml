@@ -69,10 +69,12 @@ jobs:
             args: -p qy-core --test-package qy-core --test-package qy-host-sim --test-package qy-host-embedded --test-package qy-player --timeout 400 --shard 1/3
           - name: qy-core-3
             args: -p qy-core --test-package qy-core --test-package qy-host-sim --test-package qy-host-embedded --test-package qy-player --timeout 400 --shard 2/3
+          # 文件头识别（E3）与完整解码的一致性测试在 qy-codec-auto（tests/identify.rs），一并运行：
+          # 只用本 crate 的测试时，WAV、FLAC 的 identify 变异全部存活。
           - name: qy-codec-wav
-            args: -p qy-codec-wav
+            args: -p qy-codec-wav --test-package qy-codec-wav --test-package qy-codec-auto
           - name: qy-codec-flac
-            args: -p qy-codec-flac --features static-cell,test-metrics
+            args: -p qy-codec-flac --features static-cell,test-metrics --test-package qy-codec-flac --test-package qy-codec-auto
           - name: qy-codec-auto
             args: -p qy-codec-auto
     steps:
