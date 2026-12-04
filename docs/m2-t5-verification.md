@@ -203,6 +203,25 @@ M2 T5 之后陆续加入了定位（S1）、文件头识别（E3）、读取跳�
 
 其余未补的存活中，`Core::poll` 的步数预算、`step` 中 `preroll > 0`、`output_or_configure` 中 `discard > 0` 为等价变异（加 0 帧、丢弃 0 帧），`core_handle` 的计数与 3.4 节相同不可达；`playing_progress` / `on_output` 中定位起点的判断、`PlaybackPlan` 中 DSD 的显示文字、各统计计数只影响显示与统计，留待下次复查。
 
+**qy-pcm-format（2026-12-04）**：本地按 CI 参数全量运行（1098 个变异），存活 44 个，比 3.4 节的 14 个多出的集中在 D1（DSD 输出）与 F3（浮点转换）之后加的代码。有行为意义的缺口补了测试：
+
+- ALSA 每种 DSD / DoP 格式对应的传输方式：删去任一分支原先都不被发现。新增 `tests/dsd.rs` 的 `alsa_dsd_transports`，逐一核对 8 种格式，并经设备格式往返认回同一 ALSA 格式。
+- 每帧最多字节数 `MAX_FRAME_BYTES`（`*` 改为 `+` 不被发现）与 `SilenceFrame::zeros` 的截断：静音帧测试扩到 18 声道；新增 `zero_silence_frames`。
+- 环形队列：`pack_push` 只在 qy-host-sim 与 qy-player 中测试，返回固定值不被发现；入队帧数受草稿区容量限制（`/` 改为 `*` 不被发现）；18 声道 binary64 一帧 144 字节，恰为拼帧临时区上限（`>` 改为 `>=` 不被发现）。新增 `ring` 的 `pack_push_is_limited_by_scratch` 与 `widest_float_frame_split_by_wrap`（让这样的帧被回绕切开）。
+- 浮点 pack 在输出容量不足时报告的帧数；`WaveFormatExtensible::float_layout` 的声道数上限本身（18 声道）；ALSA 浮点源的候选按编码匹配（`==` 改为 `!=` 不被发现）；格式、参数不一致、声道映射与打开错误的说明文字。
+
+复测（同样全量）：存活 29 个，均为等价变异。除 3.4 节已列的 14 个之外：
+
+| 位置 | 变异 | 结论 |
+| --- | --- | --- |
+| `SilenceFrame::zeros`：`len > MAX_FRAME_BYTES` | → `>=` | 相等时取同一个值 |
+| `DeviceFormat::silence_frame` 原生 DSD 循环 `i < len` | → `<=` | 原生 DSD 一帧最多 72 字节，多写的一个字节在帧长之外，`as_bytes` 不含它 |
+| `silence_frame` 的 DoP 字、`pack_float` 的 binary64 高低字、`dsd_sample` 的 DoP 字、`convert` 的 `decompose` 隐含位与 `float_to_int` 的高低字 | `\|` → `^` | 各位互不重叠 |
+| `DeviceFormat::accepts`、`pack::check` 中“浮点或 DSD 直接接受” | `\|\|` → `&&` | 改后转而比较位数：浮点源与同编码设备的位数相等，DSD 源记为 1 位，都通过，结果相同 |
+| `convert::scale`：左移超过 64 位、右移超过 64 位的判断 | `>` → `>=` | 恰为 64 位时：左移后同样远超 32 位范围而限幅；右移后商为 0、余数小于一半，同样舍入为 0 且标为不精确 |
+| `convert::scale`：`u128::MAX >> 1`（2 处） | → `<<` | 该值只作上限，改后的数更大，而实际幅值从未超过 2^117，取值不变 |
+| `WaveFormatExtensible::float_layout`：`channels == 0 \|\| channels > 18` | `\|\|` → `&&` | 布局的声道数总在 1–18 之间，两个条件都不会成立 |
+
 ## 4. 场景 fuzz
 
 目标 `fuzz/fuzz_targets/sim_scenario.rs`：输入的前 8 字节为种子（`种子 % 10` 选场景类型：正常、超预算停顿、输入故障、输出故障、停止重启），其余字节经 `Rng::from_tape` 依次决定曲目组合（格式、时长、样本）、读取模型、生产端停顿、断开与重启时刻等每个选择，用完后按种子继续。场景生成与核对和固定种子回归 `sim_seeds` 共用 `tests/seeds_common`，模拟宿主为真实核心、自有解码器、pack 与队列。
