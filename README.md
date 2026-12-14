@@ -126,8 +126,8 @@ QyBit 能保证的是软件这一侧：从文件到交给驱动的数据，样�
 
 ```toml
 [dependencies]
-qy-core = { git = "https://github.com/qybit-lab/qybit", tag = "v0.1.0" }
-qy-player = { git = "https://github.com/qybit-lab/qybit", tag = "v0.1.0" }
+qy-core = { git = "https://github.com/qybit-lab/qybit", tag = "v0.2.0" }
+qy-player = { git = "https://github.com/qybit-lab/qybit", tag = "v0.2.0" }
 ```
 
 ## 从源码构建

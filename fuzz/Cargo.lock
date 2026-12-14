@@ -229,14 +229,14 @@ dependencies = [
 
 [[package]]
 name = "qy-codec-aiff"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qy-core",
 ]
 
 [[package]]
 name = "qy-codec-auto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qy-codec-aiff",
  "qy-codec-flac",
@@ -246,28 +246,28 @@ dependencies = [
 
 [[package]]
 name = "qy-codec-flac"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qy-core",
 ]
 
 [[package]]
 name = "qy-codec-wav"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qy-core",
 ]
 
 [[package]]
 name = "qy-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qy-pcm-format",
 ]
 
 [[package]]
 name = "qy-fat-image"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fatfs",
 ]
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "qy-host-embedded"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "embedded-sdmmc",
  "embedded-storage",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "qy-host-sim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qy-codec-auto",
  "qy-codec-flac",
@@ -313,7 +313,7 @@ dependencies = [
 
 [[package]]
 name = "qy-pcm-format"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bbqueue",
  "rtrb",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "qy-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "qy-core",
 ]
