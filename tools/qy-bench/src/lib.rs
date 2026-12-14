@@ -407,15 +407,56 @@ pub fn host() -> &'static std::sync::Mutex<HostResources> {
 
 /// 播放一首 `seconds` 秒的文件到按真实时间消费的假设备。
 pub fn end_to_end(spec: Spec, seconds: f64, delay: ReadDelay) -> Result<E2eResult, String> {
+    end_to_end_with(spec, seconds, delay, &Load::default())
+}
+
+/// 端到端时的 CPU 负载与线程优先级（优化 2）。
+#[derive(Clone, Default)]
+pub struct Load {
+    /// 播放期间以普通优先级一直忙循环的线程数（模拟编译、游戏等占满 CPU 的负载）。
+    pub hogs: usize,
+    /// 渲染线程的优先级提升；`None` 时不提升（假后端的默认）。
+    pub render: Option<qy_player::testing::PriorityFactory>,
+    /// 生产端的优先级提升；`None` 时不提升。
+    pub producer: Option<qy_player::testing::PriorityFactory>,
+}
+
+/// 同 [`end_to_end`]，播放期间施加 `load`。
+pub fn end_to_end_with(
+    spec: Spec,
+    seconds: f64,
+    delay: ReadDelay,
+    load: &Load,
+) -> Result<E2eResult, String> {
     let (data, samples) = spec.file(seconds);
     let source_frames = (samples.len() / usize::from(spec.channels)) as u64;
     let mut backend = FakeBackend::new(&[(16, 16), (24, 24), (32, 24), (32, 32)]);
     backend.device = FakeDevice::Clock;
+    backend.render_priority = load.render.clone();
+    backend.producer_priority = load.producer.clone();
     let mut source = MemSource::new(vec![data], delay);
     let mut guard = host().lock().map_err(|_| "宿主资源锁中毒")?;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hogs: Vec<_> = (0..load.hogs)
+        .map(|_| {
+            let stop = std::sync::Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let mut x = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    x = std::hint::black_box(
+                        x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1),
+                    );
+                }
+            })
+        })
+        .collect();
     let start = Instant::now();
     let report = qy_player::play_source(&mut backend, &mut guard, &mut source);
     let wall = start.elapsed();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    for h in hogs {
+        let _ = h.join();
+    }
     drop(guard);
     let outputs = backend.outputs();
     let mut bytes_equal = None;

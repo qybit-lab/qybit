@@ -132,6 +132,10 @@ impl Backend for WasapiBackend {
     type Attempt = Attempt;
     type Pending = WasapiPending;
 
+    fn producer_priority(&mut self) -> Option<Box<dyn ThreadPriority>> {
+        Some(Box::new(Mmcss::audio()))
+    }
+
     fn open(&mut self, source: &SourceFormat) -> Result<WasapiPending, OpenFailure> {
         let (info_tx, info_rx) = channel::<Result<(DeviceFormat, Negotiation), OpenFailure>>();
         let (go_tx, go_rx) = channel::<Go>();
@@ -265,7 +269,7 @@ fn stream_thread(
         block_align: cfg.block_align,
         expansion,
     };
-    let mut mmcss = Mmcss(None);
+    let mut mmcss = Mmcss::pro_audio();
     let report = render(&mut api, &mut mmcss, &mut consumer, &ctl, cfg);
     Some((consumer, report))
 }
@@ -529,20 +533,44 @@ impl PacketApi for WasapiApi<'_> {
     }
 }
 
-/// MMCSS “Pro Audio” 注册（在渲染线程内调用）。
-struct Mmcss(Option<HANDLE>);
+/// MMCSS 注册（在要提升的线程内调用）：渲染线程用 “Pro Audio”，生产端（解码线程）用优先级
+/// 较低的 “Audio”（两者都是 Windows 默认的多媒体任务，见注册表
+/// `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks`）。
+struct Mmcss {
+    task: windows::core::PCWSTR,
+    label: &'static str,
+    handle: Option<HANDLE>,
+}
+
+impl Mmcss {
+    fn pro_audio() -> Self {
+        Self {
+            task: w!("Pro Audio"),
+            label: crate::MMCSS_LABEL,
+            handle: None,
+        }
+    }
+
+    fn audio() -> Self {
+        Self {
+            task: w!("Audio"),
+            label: crate::MMCSS_PRODUCER_LABEL,
+            handle: None,
+        }
+    }
+}
 
 impl ThreadPriority for Mmcss {
     fn label(&self) -> &'static str {
-        crate::MMCSS_LABEL
+        self.label
     }
 
     fn register(&mut self) -> Result<(), ErrorCode> {
         let mut task_index = 0u32;
-        // SAFETY: 任务名为静态宽字符串，task_index 指向本地变量。
-        match unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task_index) } {
+        // SAFETY: 任务名为静态宽字符串（w! 宏），task_index 指向本地变量。
+        match unsafe { AvSetMmThreadCharacteristicsW(self.task, &mut task_index) } {
             Ok(h) => {
-                self.0 = Some(h);
+                self.handle = Some(h);
                 Ok(())
             }
             Err(e) => Err(ErrorCode::Win32(win32_code(e.code()))),
@@ -550,10 +578,10 @@ impl ThreadPriority for Mmcss {
     }
 
     fn revert(&mut self) -> Result<(), ErrorCode> {
-        let Some(h) = self.0.take() else {
+        let Some(h) = self.handle.take() else {
             return Ok(());
         };
-        // SAFETY: 句柄来自本线程的 AvSetMmThreadCharacteristicsW。
+        // SAFETY: 句柄来自本线程的 AvSetMmThreadCharacteristicsW（注册与撤销在同一线程）。
         unsafe { AvRevertMmThreadCharacteristics(h) }
             .map_err(|e| ErrorCode::Win32(win32_code(e.code())))
     }

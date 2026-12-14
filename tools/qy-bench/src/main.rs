@@ -3,6 +3,7 @@
 //! ```text
 //! cargo run --release -p qy-bench -- decode [--seconds 4] [--reps 5]
 //! cargo run --release -p qy-bench -- e2e [--seconds 10]
+//! cargo run --release -p qy-bench -- stress [--seconds 10] [--hogs 64]   # 仅 Linux
 //! ```
 //!
 //! 输出 Markdown 表格（记录见 docs/r1-reliability.md）。
@@ -28,8 +29,14 @@ fn main() {
             arg(&args, "--reps", 5.0) as usize,
         ),
         Some("e2e") => e2e(arg(&args, "--seconds", 10.0)),
+        Some("stress") => stress(
+            arg(&args, "--seconds", 10.0),
+            arg(&args, "--hogs", 64.0) as usize,
+        ),
         _ => {
-            eprintln!("用法：qy-bench decode [--seconds S] [--reps N] | e2e [--seconds S]");
+            eprintln!(
+                "用法：qy-bench decode [--seconds S] [--reps N] | e2e [--seconds S] | stress [--seconds S] [--hogs N]"
+            );
             2
         }
     };
@@ -213,4 +220,123 @@ fn e2e(seconds: f64) -> i32 {
         }
     }
     i32::from(bad > 0)
+}
+
+/// 优化 2：CPU 占满时生产端优先级的作用。`hogs` 个普通优先级的忙循环线程运行期间播放；对比
+/// 不提升、只提升渲染线程（修改前的桌面后端）、渲染线程与生产端都提升（修改后）。
+#[cfg(target_os = "linux")]
+fn stress(seconds: f64, hogs: usize) -> i32 {
+    use std::sync::Arc;
+
+    use qy_bench::{Load, end_to_end_with};
+    use qy_host_alsa::linux::priority::RtPriority;
+    use qy_player::render::ThreadPriority;
+
+    let render: qy_player::testing::PriorityFactory =
+        Arc::new(|| Box::new(RtPriority::default()) as Box<dyn ThreadPriority>);
+    let producer: qy_player::testing::PriorityFactory =
+        Arc::new(|| Box::new(RtPriority::producer()) as Box<dyn ThreadPriority>);
+    let configs = [
+        ("都不提升", None, None),
+        ("只提升渲染线程（修改前）", Some(render.clone()), None),
+        ("渲染线程 + 生产端（修改后）", Some(render), Some(producer)),
+    ];
+    let flac = Codec::Flac {
+        block: 4096,
+        predictor: Predictor::Lpc(32),
+    };
+    let specs = [
+        Spec {
+            codec: Codec::Wav,
+            rate: 768_000,
+            channels: 2,
+            bits: 32,
+        },
+        Spec {
+            codec: flac,
+            rate: 192_000,
+            channels: 8,
+            bits: 24,
+        },
+    ];
+    println!(
+        "CPU 压力（{hogs} 个普通优先级忙循环线程，本机 {} 个逻辑核），每项 {seconds} 秒",
+        std::thread::available_parallelism().map_or(0, |n| n.get())
+    );
+    println!();
+    println!(
+        "| 规格 | 优先级 | 结果 | 最低水位 | 低水位 / 临界 | 欠载（次 / 帧） | 渲染线程 | 生产端 |"
+    );
+    println!("| --- | --- | --- | ---: | ---: | ---: | --- | --- |");
+    let mut bad = 0;
+    for spec in specs {
+        for (name, render, producer) in &configs {
+            let load = Load {
+                hogs,
+                render: render.clone(),
+                producer: producer.clone(),
+            };
+            match end_to_end_with(spec, seconds, ReadDelay::default(), &load) {
+                Ok(r) => {
+                    let result = if r.report.finished {
+                        "完成"
+                    } else {
+                        "未完成"
+                    };
+                    let (wm, lc, ur, rp) = match r.render() {
+                        Some(x) => {
+                            let w = &x.watermark;
+                            let min = match (w.min_frames, w.min_ms(spec.rate)) {
+                                (Some(f), Some(ms)) => format!("{f} 帧（{ms} ms）"),
+                                _ => "–".into(),
+                            };
+                            let rp = if render.is_none() {
+                                "不提升".to_string()
+                            } else {
+                                match x.priority.registered {
+                                    Ok(()) => "已注册".to_string(),
+                                    Err(c) => format!("注册失败（{c}）"),
+                                }
+                            };
+                            (
+                                min,
+                                format!("{} / {}", w.low, w.critical),
+                                format!("{} / {}", x.underrun_events, x.underrun_frames),
+                                rp,
+                            )
+                        }
+                        None => ("–".into(), "–".into(), "–".into(), "–".into()),
+                    };
+                    let pp = match &r.report.producer_priority {
+                        None => "不提升".to_string(),
+                        Some(p) => match p.registered {
+                            Ok(()) => "已注册".to_string(),
+                            Err(c) => format!("注册失败（{c}）"),
+                        },
+                    };
+                    if r.bytes_equal == Some(false) {
+                        bad += 1;
+                    }
+                    println!(
+                        "| {} | {name} | {result} | {wm} | {lc} | {ur} | {rp} | {pp} |",
+                        spec.label()
+                    );
+                }
+                Err(e) => {
+                    bad += 1;
+                    println!(
+                        "| {} | {name} | 失败：{e} | – | – | – | – | – |",
+                        spec.label()
+                    );
+                }
+            }
+        }
+    }
+    i32::from(bad > 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn stress(_seconds: f64, _hogs: usize) -> i32 {
+    eprintln!("stress 只在 Linux 上运行（用 SCHED_FIFO 提升优先级）");
+    2
 }

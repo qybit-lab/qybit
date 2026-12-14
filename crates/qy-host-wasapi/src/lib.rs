@@ -33,3 +33,5 @@ mod fake;
 
 /// MMCSS 优先级在报告中的名称。
 pub const MMCSS_LABEL: &str = "MMCSS “Pro Audio”";
+/// 生产端（解码线程）MMCSS 优先级在报告中的名称（低于渲染线程的 “Pro Audio”）。
+pub const MMCSS_PRODUCER_LABEL: &str = "MMCSS “Audio”";
