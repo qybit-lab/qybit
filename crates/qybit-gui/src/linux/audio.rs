@@ -214,6 +214,10 @@ impl Backend for GuiBackend {
     ) -> Result<Self::Pending, OpenFailure<Self::Attempt>> {
         self.inner.open(source)
     }
+
+    fn producer_priority(&mut self) -> Option<Box<dyn qy_player::render::ThreadPriority>> {
+        self.inner.producer_priority()
+    }
 }
 
 impl Drop for GuiBackend {
@@ -230,7 +234,8 @@ pub fn make_backend(
         let device = device.ok_or("未选择输出设备：请先在设备下拉框中选择")?;
         volume.begin(device);
         Ok(GuiBackend {
-            inner: AlsaBackend::new(device, KernelOpener, RtPriority::default()),
+            inner: AlsaBackend::new(device, KernelOpener, RtPriority::default())
+                .with_producer_priority(RtPriority::producer()),
             volume: volume.clone(),
         })
     }

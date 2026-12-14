@@ -37,7 +37,7 @@ use qy_core::{Decoder, DeviceFormat, Generation, SourceFormat};
 
 use crate::backend::{Backend, PendingStream, RunningStream};
 use crate::input::Ready;
-use crate::render::{RenderControl, RenderEnd};
+use crate::render::{PriorityRecord, RenderControl, RenderEnd, ThreadPriority};
 use crate::report::{Negotiation, PlaybackReport, StreamReport, Submission};
 use crate::{Diagnostics, HostResources};
 
@@ -300,6 +300,9 @@ pub fn play_with<'a, B: Backend, S: TrackSource, D: Decoder + Resources + Diagno
     ctl: PlayControl<'a>,
 ) -> PlaybackReport<B::Attempt> {
     let count = source.count();
+    // 生产端优先级（低于渲染线程）：在调用线程注册，播放结束后撤销。
+    let mut priority = backend.producer_priority();
+    let registered = priority.as_mut().map(|p| p.register());
     // 清理上一次播放可能残留的状态（旧代次），丢弃其控制动作。
     res.engine.stop();
     while res.engine.take_control().is_some() {}
@@ -326,7 +329,15 @@ pub fn play_with<'a, B: Backend, S: TrackSource, D: Decoder + Resources + Diagno
         rx.register(None);
     }
     p.status(true);
-    p.report
+    let mut report = p.report;
+    if let (Some(mut pr), Some(registered)) = (priority, registered) {
+        report.producer_priority = Some(PriorityRecord {
+            label: pr.label(),
+            registered,
+            reverted: registered.is_ok().then(|| pr.revert()),
+        });
+    }
+    report
 }
 
 impl<B: Backend, S: TrackSource, D: Decoder + Resources + Diagnostics> Player<'_, B, S, D> {
@@ -2727,5 +2738,87 @@ mod tests {
             drop(gate_tx);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 优化 2：生产端优先级记录注册与撤销所在的线程。
+    struct ThreadCheck {
+        log: Arc<Mutex<Vec<(&'static str, std::thread::ThreadId)>>>,
+        fail: bool,
+    }
+
+    impl ThreadPriority for ThreadCheck {
+        fn label(&self) -> &'static str {
+            "测试生产端优先级"
+        }
+
+        fn register(&mut self) -> Result<(), crate::render::ErrorCode> {
+            if let Ok(mut l) = self.log.lock() {
+                l.push(("register", std::thread::current().id()));
+            }
+            if self.fail {
+                Err(crate::render::ErrorCode::Errno(1))
+            } else {
+                Ok(())
+            }
+        }
+
+        fn revert(&mut self) -> Result<(), crate::render::ErrorCode> {
+            if let Ok(mut l) = self.log.lock() {
+                l.push(("revert", std::thread::current().id()));
+            }
+            Ok(())
+        }
+    }
+
+    /// 优化 2：后端提供生产端优先级时，播放开始前在调用线程（生产端）注册、结束后在同一线程撤销，
+    /// 报告与摘要写明；注册失败时照常播放，报告写明失败、不撤销。后端不提供时报告为 `None`。
+    #[test]
+    fn producer_priority_is_registered_on_calling_thread_and_reverted() {
+        let path = fixture_path("pcm16_stereo_44k.wav");
+        for fail in [false, true] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let mut b = backend(&ALL, FakeDevice::Packet);
+            let shared = Arc::clone(&log);
+            b.producer_priority = Some(Arc::new(move || {
+                Box::new(ThreadCheck {
+                    log: Arc::clone(&shared),
+                    fail,
+                }) as Box<dyn ThreadPriority>
+            }));
+            let r = play(&mut b, &mut res_or_panic(), std::slice::from_ref(&path));
+            assert!(r.finished, "{}", r.summary());
+            let me = std::thread::current().id();
+            let calls = log.lock().map(|l| l.clone()).unwrap_or_default();
+            let p = r.producer_priority;
+            if fail {
+                assert_eq!(calls, vec![("register", me)]);
+                assert_eq!(
+                    p.map(|p| (p.registered.is_err(), p.reverted)),
+                    Some((true, None))
+                );
+                assert!(
+                    r.summary()
+                        .contains("生产端（解码线程）测试生产端优先级：注册失败"),
+                    "{}",
+                    r.summary()
+                );
+            } else {
+                assert_eq!(calls, vec![("register", me), ("revert", me)]);
+                assert_eq!(
+                    p.map(|p| (p.label, p.registered, p.reverted)),
+                    Some(("测试生产端优先级", Ok(()), Some(Ok(()))))
+                );
+                assert!(
+                    r.summary()
+                        .contains("生产端（解码线程）测试生产端优先级：注册成功，已撤销"),
+                    "{}",
+                    r.summary()
+                );
+            }
+        }
+        let mut b = backend(&ALL, FakeDevice::Packet);
+        let r = play(&mut b, &mut res_or_panic(), &[path]);
+        assert!(r.finished && r.producer_priority.is_none());
+        assert!(!r.summary().contains("生产端（解码线程）"));
     }
 }

@@ -776,3 +776,33 @@ fn dsd_rejected_by_pcm16_only_device() {
     assert!(!r.software_path_intact());
     assert!(r.summary().contains("DSD"), "{}", r.summary());
 }
+
+/// 优化 2：后端带生产端优先级时，播放在调用线程注册、结束后撤销，渲染线程的优先级另行注册；
+/// 不带时报告为 `None`。
+#[test]
+fn producer_priority_is_registered_and_reverted_separately() {
+    use std::sync::atomic::Ordering;
+
+    let producer = FakePriority {
+        label: Some("生产端测试"),
+        ..FakePriority::default()
+    };
+    let mut b = backend(FakeAlsaConfig::default()).with_producer_priority(producer.clone());
+    let (report, outs) = run(&mut b, &["pcm16_stereo_44k.wav"]);
+    assert!(report.finished, "{}", report.summary());
+    assert_eq!(outs.len(), 1);
+    assert_eq!(producer.registers.load(Ordering::SeqCst), 1);
+    assert_eq!(producer.reverts.load(Ordering::SeqCst), 1);
+    assert_eq!(b.priority.registers.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        report
+            .producer_priority
+            .map(|p| (p.label, p.registered, p.reverted)),
+        Some(("生产端测试", Ok(()), Some(Ok(()))))
+    );
+
+    let mut plain = backend(FakeAlsaConfig::default());
+    assert!(plain.producer_priority().is_none());
+    let (report, _) = run(&mut plain, &["pcm16_stereo_44k.wav"]);
+    assert!(report.finished && report.producer_priority.is_none());
+}
