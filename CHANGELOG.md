@@ -2,7 +2,9 @@
 
 版本规则与对外接口的范围见 [docs/e4-versioning.md](docs/e4-versioning.md)。0.x 阶段次版本号变化表示有破坏性修改，写在该版本的“破坏性”小节。插件仓库按 tag 以 git 依赖（暂不发布 crates.io）。
 
-## 未发布
+## [0.2.0] - 2026-12-14
+
+第一个按 PolyForm Noncommercial License 1.0.0 发布的版本。含破坏性修改（见“对外接口：破坏性”）：插件仓库升级到本版本时按该小节修改，并重跑 `qy-testkit` 契约测试。
 
 ### 许可
 
@@ -37,7 +39,7 @@
 - 核心输入窗口不再在每次解码之后搬移：解码只前移读取起点，发出读取之前才把剩余数据移到窗口开头。曲目大于输入窗口时，桌面上经核心解码 WAV 快约 4 倍，FLAC 快 10–17%（[docs/r1-reliability.md](docs/r1-reliability.md) §6.6）。宿主看到的动作序列不变。
 - pack 的整数内层循环按容器字节数单态化：桌面上从约 7 ns/样本降到 1.1–1.4 ns/样本，输出逐字节不变；MCU 演示代码段增加约 0.9–1.3 KB（[docs/r1-reliability.md](docs/r1-reliability.md) §6.7）。
 
-### 对外接口：破坏性（下一个版本为 0.2.0）
+### 对外接口：破坏性
 
 - `qy_player::TrackSource::Reader` 的约束由 `Read + Seek` 改为 `Read + Seek + Send + 'static`（读取器交给预读线程）。`File`、`Cursor<Vec<u8>>`、`BufReader<File>` 等都满足，不用改；借用数据的读取器（如 `Cursor<&[u8]>`）改为持有数据（`Cursor<Vec<u8>>` 或 `Arc<[u8]>`）。示例 `qy-ext-demo` 不用改即可编译（`scripts/compat-check.py`）。
 - `PlaybackReport` 新增公开字段 `input` 与 `producer_priority`：用结构体字面量构造报告的代码需补上这两个字段（或用 `..Default::default()`）。
