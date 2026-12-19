@@ -64,7 +64,7 @@ pub fn crc16(data: &[u8]) -> u16 {
     data.iter().fold(0, step16)
 }
 
-/// M2 T5：Kani 有界证明（`cargo kani -p qy-codec-flac --harness crc`）。查表实现与按位的参考定义
+/// M2 T5：Kani 有界证明（`cargo kani -Z stubbing -p qy-codec-flac --harness crc`）。查表实现与按位的参考定义
 /// （逐位移位、最高位为 1 时异或多项式）对任意长度 ≤ 4 的输入相等。
 #[cfg(kani)]
 mod proofs {

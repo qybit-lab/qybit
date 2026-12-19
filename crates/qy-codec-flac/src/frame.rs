@@ -352,13 +352,18 @@ fn subframe(
         }
         _ => return bad(FlacError::BadSubframe),
     }
+    restore_low_bits(out, k);
+    *ops += block as u64;
+    Ok(())
+}
+
+#[inline]
+fn restore_low_bits(out: &mut [i64], k: u32) {
     if k > 0 {
         for s in out.iter_mut() {
             *s <<= k;
         }
     }
-    *ops += block as u64;
-    Ok(())
 }
 
 // RFC 9639 §9.2.7 要求 per > order。保留原有的等号兼容行为（首分区无残差）。
@@ -376,6 +381,18 @@ fn unfold(u: u64) -> Result<i64, FrameError> {
         return bad(FlacError::ResidualOverflow);
     }
     Ok(((u >> 1) as i64) ^ -((u & 1) as i64))
+}
+
+/// Rice / Rice2 的一个非 escape 值，调用方已排除全 1 参数（param ≤ 30）。
+#[inline]
+fn rice_value(b: &mut Bits<'_>, param: u32) -> Result<i64, FrameError> {
+    let q = b.unary()?;
+    if q > u64::from(u32::MAX) {
+        return bad(FlacError::ResidualOverflow);
+    }
+    let low = b.read(param)?;
+    let u = (q << param) | u64::from(low);
+    unfold(u)
 }
 
 /// 残差解码（§9.2.7），写入 `out[order..]`。
@@ -402,13 +419,7 @@ fn residual(b: &mut Bits<'_>, order: usize, out: &mut [i64]) -> Result<(), Frame
             }
         } else {
             for s in dst.iter_mut() {
-                let q = b.unary()?;
-                if q > u64::from(u32::MAX) {
-                    return bad(FlacError::ResidualOverflow);
-                }
-                let low = b.read(param)?;
-                let u = (q << param) | u64::from(low);
-                *s = unfold(u)?;
+                *s = rice_value(b, param)?;
             }
         }
         idx += n;
@@ -437,22 +448,38 @@ fn fixed_predict(s: &mut [i64], order: usize, bits: u32) -> Result<(), FrameErro
     Ok(())
 }
 
+#[inline]
+fn lpc_mac(sum: i64, coef: i64, sample: i64) -> i64 {
+    sum + coef * sample
+}
+
+#[inline]
+fn lpc_restore(sum: i64, shift: u32, residual: i64, bits: u32) -> Result<i64, FrameError> {
+    let value = residual + (sum >> shift);
+    if !fits(value, bits) {
+        return bad(FlacError::SampleOverflow);
+    }
+    Ok(value)
+}
+
+// 系数绝对值 ≤ 2^14、样本绝对值 ≤ 2^32、阶数 ≤ 32，故 |sum| ≤ 2^51。
+#[inline]
+fn lpc_sum(history: &[i64], coefs: &[i64]) -> i64 {
+    let mut sum = 0i64;
+    for (j, &c) in coefs.iter().enumerate() {
+        sum = lpc_mac(sum, c, history[history.len() - 1 - j]);
+    }
+    sum
+}
+
 fn lpc_predict(s: &mut [i64], coefs: &[i64], shift: u32, bits: u32) -> Result<(), FrameError> {
     let order = coefs.len();
     if !s[..order].iter().all(|&v| fits(v, bits)) {
         return bad(FlacError::SampleOverflow);
     }
     for i in order..s.len() {
-        // |系数| < 2^15、|样本| ≤ 2^32、阶数 ≤ 32：和 < 2^52，i64 不溢出。
-        let mut sum = 0i64;
-        for (j, &c) in coefs.iter().enumerate() {
-            sum += c * s[i - 1 - j];
-        }
-        let v = s[i] + (sum >> shift);
-        if !fits(v, bits) {
-            return bad(FlacError::SampleOverflow);
-        }
-        s[i] = v;
+        let sum = lpc_sum(&s[..i], coefs);
+        s[i] = lpc_restore(sum, shift, s[i], bits)?;
     }
     Ok(())
 }
@@ -988,3 +1015,6 @@ mod tests {
 
 #[cfg(kani)]
 mod proofs;
+
+#[cfg(test)]
+mod fidelity;

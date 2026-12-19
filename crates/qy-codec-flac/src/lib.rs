@@ -1485,7 +1485,7 @@ impl Decoder for FlacDecoder {
 #[cfg(feature = "static-cell")]
 pub mod mcu;
 
-/// M2 T5：Kani 有界证明（`cargo kani -p qy-codec-flac`）。STREAMINFO 的 34 字节全为任意值时，解析与
+/// M2 T5：Kani 有界证明（`cargo kani -Z stubbing -p qy-codec-flac`）。STREAMINFO 的 34 字节全为任意值时，解析与
 /// 能力检查不 panic（无整数溢出、越界或除零）；成功时字段在规范范围内。
 #[cfg(kani)]
 mod proofs {

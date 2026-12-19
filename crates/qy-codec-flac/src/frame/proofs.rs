@@ -156,3 +156,84 @@ fixed_orders! {
     fixed_3: 3;
     fixed_4: 4;
 }
+
+mod stream;
+
+// FV-09，RFC 9639 §9.2.6。每项最大绝对值 2^14 × 2^32 = 2^46。
+// 任意 0..31 项的合法累加值，加入下一项仍满足界限。Kani 同时检查 i64 溢出。
+#[kani::proof]
+#[kani::solver(kissat)]
+fn lpc_accumulation() {
+    let terms = i64::from(kani::any::<u8>() & 31);
+    let bound = terms << 46;
+    let sum: i64 = kani::any();
+    kani::assume((-bound..=bound).contains(&sum));
+    let c = i64::from(kani::any::<i16>() >> 1);
+    let sample = kani::any::<i64>() >> 31;
+    let next = lpc_mac(sum, c, sample);
+    let max = (terms + 1) << 46;
+    assert!((-max..=max).contains(&next));
+    assert!(i128::from(next) == i128::from(sum) + i128::from(c) * i128::from(sample));
+}
+
+#[kani::proof]
+fn lpc_rounding() {
+    let sum: i64 = kani::any();
+    kani::assume((-(1i64 << 51)..=(1i64 << 51)).contains(&sum));
+    let shift = kani::any::<u32>() & 15;
+    let bits: u32 = kani::any();
+    kani::assume((1..=33).contains(&bits));
+    let residual = i64::from(kani::any::<i32>());
+    let limit = 1i64 << (bits - 1);
+    // 向下取整的独立规格：先计算可接受的累加值区间，再检验商的上下界。
+    let lo = (-limit - residual) << shift;
+    let hi = (limit - residual) << shift;
+    let actual = lpc_restore(sum, shift, residual, bits);
+    if (lo..hi).contains(&sum) {
+        let value = actual.unwrap();
+        assert!((-limit..limit).contains(&value));
+        let q = value - residual;
+        assert!((q << shift) <= sum && sum < ((q + 1) << shift));
+    } else {
+        assert!(actual == Err(FrameError::Bad(FlacError::SampleOverflow)));
+    }
+}
+
+// 系数为唯一的位置编号。源端任意位置施加单位脉冲，结果应为对应的延迟，窗口外为零。
+#[kani::proof]
+#[kani::unwind(34)]
+#[kani::solver(kissat)]
+fn lpc_lags() {
+    let order = usize::from(kani::any::<u8>() & 31) + 1;
+    let pos = usize::from(kani::any::<u8>() & 31);
+    let mut s = [0i64; 32];
+    s[pos] = 1;
+    let mut coefs = [0i64; 32];
+    for (i, c) in coefs.iter_mut().enumerate() {
+        *c = (i + 1) as i64;
+    }
+    let actual = lpc_sum(&s, &coefs[..order]);
+    let lag = 32 - pos;
+    assert!(actual == if lag <= order { lag as i64 } else { 0 });
+}
+
+// FV-10：包括差声道 33 位、零丢位、仅剩一个有效位的极值。
+#[kani::proof]
+#[kani::unwind(4)]
+fn wasted_samples() {
+    let bits: u32 = kani::any();
+    let k: u32 = kani::any();
+    kani::assume((1..=33).contains(&bits) && k < bits);
+    let input: [i64; 2] = kani::any();
+    let limit = 1i64 << (bits - k - 1);
+    for x in input {
+        kani::assume((-limit..limit).contains(&x));
+    }
+    let mut out = input;
+    restore_low_bits(&mut out, k);
+    for i in 0..2 {
+        assert!(out[i] >> k == input[i]);
+        assert!(out[i] & ((1i64 << k) - 1) == 0);
+        assert!(fits(out[i], bits));
+    }
+}

@@ -7,9 +7,25 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+# 组合证明仅可使用 FV-07 实际验证过的逐字段读取规格。
+COMPOSED = {
+    f"frame::proofs::stream::{name}" for name in (
+        "partitions", "constant_wasted", "verbatim", "fixed_subframe",
+        "lpc_subframe", "frame_stereo", "frame_mid_side",
+    )
+}
+
 # 最少数量包括 M2 的旧证明。FV 的必跑项还逐个核对完整名称。
 REQUIRED = {
-    "qy-codec-flac": (16, {
+    "qy-codec-flac": (30, {
+        *COMPOSED,
+        "bits::proofs::read_window",
+        "bits::proofs::unary_and_padding",
+        "frame::proofs::stream::rice_payload",
+        "frame::proofs::lpc_accumulation",
+        "frame::proofs::lpc_rounding",
+        "frame::proofs::lpc_lags",
+        "frame::proofs::wasted_samples",
         "frame::proofs::partition_domain",
         "frame::proofs::residual_domain",
         "frame::proofs::independent",
@@ -34,6 +50,13 @@ def check(crate, log):
     minimum, names = REQUIRED[crate]
     ran = set(re.findall(r"^Checking harness (\S+)\.\.\.$", log, re.M))
     passed = log.splitlines().count("VERIFICATION:- SUCCESSFUL")
+    if crate == "qy-codec-flac":
+        blocks = re.split(r"^Checking harness (\S+)\.\.\.$", log, flags=re.M)
+        for name, block in zip(blocks[1::2], blocks[2::2]):
+            stubs = re.findall(r"^ +- Stub: (.+)$", block, re.M)
+            expected = ["crate::bits::Bits::read->crate::bits::Bits::field"] if name in COMPOSED else []
+            if [item.replace(" ", "") for item in stubs] != expected:
+                raise SystemExit(f"{name} 使用的替换与证明契约不符 {stubs}")
     if names - ran:
         raise SystemExit(f"{crate} 缺少证明 {sorted(names - ran)}")
     if passed < minimum or passed != len(ran) or (
@@ -48,8 +71,9 @@ def main():
     total = 0
     for crate in REQUIRED:
         print(f"== {crate}", flush=True)
+        options = ["-Z", "stubbing"] if crate == "qy-codec-flac" else []
         result = subprocess.run(
-            ["cargo", "kani", "--output-format", "terse"],
+            ["cargo", "kani", *options, "--output-format", "terse"],
             cwd=ROOT / "crates" / crate, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True,
         )

@@ -143,3 +143,6 @@ mod tests {
         assert_eq!(b.unary(), Err(Incomplete));
     }
 }
+
+#[cfg(kani)]
+mod proofs;
