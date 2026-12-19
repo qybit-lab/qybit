@@ -1237,3 +1237,71 @@ mod tests {
         assert_eq!(&small[..], &want[..16]);
     }
 }
+
+#[cfg(kani)]
+mod stereo_proofs {
+    use super::*;
+    use crate::{ChannelLayout, Speaker};
+
+    const LR: ChannelLayout = ChannelLayout::STEREO;
+    const RL: ChannelLayout =
+        match ChannelLayout::from_positions(&[Speaker::FrontRight, Speaker::FrontLeft]) {
+            Some(layout) => layout,
+            None => panic!("invalid stereo layout"),
+        };
+
+    // FV-02/03：两帧样本各自独立。参考值用乘法与小端字节定义，不调用生产放置函数或声道映射。
+    fn stereo(n: u8, c: u8, src_rl: bool, dst_rl: bool) {
+        let src = SourceFormat::with_layout(96_000, if src_rl { RL } else { LR }, n).unwrap();
+        let dev = DeviceFormat::with_layout(
+            96_000,
+            if dst_rl { RL } else { LR },
+            c,
+            c,
+            Endian::Little,
+            Placement::MsbAligned,
+        )
+        .unwrap();
+        let samples: [i32; 4] = kani::any();
+        let limit = 1i64 << (n - 1);
+        for &x in &samples {
+            kani::assume((-limit..limit).contains(&i64::from(x)));
+        }
+        let pcm = Pcm::exact(&samples, src).unwrap();
+        let width = usize::from(c / 8);
+        let mut out = [0xa5; 24];
+        // 非对齐起点，另有不足一帧的尾部。
+        let end = 1 + 6 * width - 1;
+        assert!(pack(&pcm, &dev, &mut out[1..end]) == Ok(2));
+        for j in 0..4 {
+            let from = if src_rl == dst_rl { j } else { j ^ 1 };
+            let expected = i64::from(samples[from]) * (1i64 << (c - n));
+            let at = 1 + j * width;
+            assert!(out[at..at + width] == expected.to_le_bytes()[..width]);
+        }
+        assert!(out[0] == 0xa5);
+        assert!(out[1 + 4 * width..end].iter().all(|&b| b == 0xa5));
+    }
+
+    macro_rules! cases {
+        ($($name:ident: $n:literal, $c:literal, $src:literal, $dst:literal;)*) => {$(
+            #[kani::proof]
+            #[kani::solver(kissat)]
+            #[kani::unwind(10)]
+            fn $name() {
+                stereo($n, $c, $src, $dst);
+            }
+        )*};
+    }
+    cases! {
+        stereo_16_16: 16, 16, false, false;
+        stereo_16_24: 16, 24, false, false;
+        stereo_16_32: 16, 32, false, false;
+        stereo_24_24: 24, 24, false, false;
+        stereo_24_32: 24, 32, false, false;
+        stereo_32_32: 32, 32, false, false;
+        stereo_lr_rl: 32, 32, false, true;
+        stereo_rl_lr: 32, 32, true, false;
+        stereo_rl_rl: 32, 32, true, true;
+    }
+}

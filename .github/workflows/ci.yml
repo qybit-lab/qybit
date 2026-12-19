@@ -20,6 +20,10 @@ env:
 # qemu-user-static 包、apt 索引带 amd64v3 变体（回环虚拟机按索引下载内核包得到 404），读屏核对也
 # 超时。换系统版本时逐项核对这些作业后再改。
 jobs:
+  # 所有 push（包括版本 tag）与 PR 必跑。发布构件依赖此作业，失败或取消时不生成。
+  formal:
+    uses: ./.github/workflows/formal.yml
+
   # 声明的最低 Rust 版本（Cargo.toml 的 rust-version，README“从源码构建”）：用该版本检查整个
   # 工作区能编译。`+1.88.0` 覆盖 rust-toolchain.toml 固定的开发版本。
   msrv:
@@ -138,6 +142,7 @@ jobs:
   # M3 T1：MCU 资源演示（thumbv7em，引擎 + 静态队列 + 自有解码器），在 QEMU mps2-an386（Cortex-M4F）
   # 中运行并按独立参考核对输出、统计栈高水位。这是指令集仿真，不是实机运行。
   mcu-demo:
+    needs: formal
     name: MCU 演示 (QEMU mps2-an386)
     runs-on: ubuntu-24.04
     steps:
@@ -199,6 +204,7 @@ jobs:
   # GUI（tasks/GUI.md）：按发布配置（dist）构建 Windows 原生控件前端，带夹具启动、截图核对显示，测空闲 CPU，
   # 按正常关闭（WM_CLOSE）退出以核对后台线程结束；上传 exe。runner 没有音频设备，不播放。
   gui-windows:
+    needs: formal
     name: GUI (Windows 原生)
     runs-on: windows-latest
     defaults:
@@ -563,6 +569,7 @@ jobs:
   # 声卡）。测试用 release 构建并保留溢出检查与 debug 断言（仿真较慢，按真实时间消费的假设备在 debug
   # 构建下会欠载）。上传的程序按发布配置（dist：整体链接优化、去掉符号、不带调试断言与溢出检查）构建。
   linux-static:
+    needs: formal
     name: Linux 静态程序 (${{ matrix.target }})
     runs-on: ubuntu-24.04
     strategy:

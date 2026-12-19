@@ -1,5 +1,7 @@
 # M2 T5：验证加强（Kani、cargo-mutants、场景 fuzz、Miri）
 
+> 本文保留 M2 历史记录。当前必跑的证明、覆盖范围与发布条件见 [FV](../tasks/FV.md)。
+
 日期：2026-10-15。任务卡：[tasks/M2.md](../tasks/M2.md) §T5。开发机为 4 vCPU 的 KVM 虚拟机（见 [r1-reliability.md §6.1](r1-reliability.md)）。本卡全部是软件验证，不涉及真实设备。
 
 ## 1. 工具与版本

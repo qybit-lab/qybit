@@ -46,14 +46,22 @@ const fn table16() -> [u16; 256] {
 static T8: [u8; 256] = table8();
 static T16: [u16; 256] = table16();
 
+#[inline]
+fn step8(c: u8, b: &u8) -> u8 {
+    T8[usize::from(c ^ b)]
+}
+
+#[inline]
+fn step16(c: u16, b: &u8) -> u16 {
+    (c << 8) ^ T16[usize::from((c >> 8) as u8 ^ b)]
+}
+
 pub fn crc8(data: &[u8]) -> u8 {
-    data.iter().fold(0u8, |c, &b| T8[usize::from(c ^ b)])
+    data.iter().fold(0, step8)
 }
 
 pub fn crc16(data: &[u8]) -> u16 {
-    data.iter().fold(0u16, |c, &b| {
-        (c << 8) ^ T16[usize::from((c >> 8) as u8 ^ b)]
-    })
+    data.iter().fold(0, step16)
 }
 
 /// M2 T5：Kani 有界证明（`cargo kani -p qy-codec-flac --harness crc`）。查表实现与按位的参考定义
@@ -62,8 +70,7 @@ pub fn crc16(data: &[u8]) -> u16 {
 mod proofs {
     use super::*;
 
-    fn crc8_bitwise(data: &[u8]) -> u8 {
-        let mut c = 0u8;
+    fn crc8_bitwise(mut c: u8, data: &[u8]) -> u8 {
         for &b in data {
             c ^= b;
             for _ in 0..8 {
@@ -77,8 +84,7 @@ mod proofs {
         c
     }
 
-    fn crc16_bitwise(data: &[u8]) -> u16 {
-        let mut c = 0u16;
+    fn crc16_bitwise(mut c: u16, data: &[u8]) -> u16 {
         for &b in data {
             c ^= u16::from(b) << 8;
             for _ in 0..8 {
@@ -92,13 +98,32 @@ mod proofs {
         c
     }
 
+    // FV-05：空串为基例。任意相等前缀状态追加任意字节后仍相等。
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn crc16_induction_step() {
+        assert!(crc16(&[]) == crc16_bitwise(0, &[]));
+        let c: u16 = kani::any();
+        let b: u8 = kani::any();
+        assert!(step16(c, &b) == crc16_bitwise(c, &[b]));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn crc8_induction_step() {
+        assert!(crc8(&[]) == crc8_bitwise(0, &[]));
+        let c: u8 = kani::any();
+        let b: u8 = kani::any();
+        assert!(step8(c, &b) == crc8_bitwise(c, &[b]));
+    }
+
     #[kani::proof]
     #[kani::unwind(10)]
     fn crc8_matches_bitwise_reference() {
         let data: [u8; 4] = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= data.len());
-        assert!(crc8(&data[..len]) == crc8_bitwise(&data[..len]));
+        assert!(crc8(&data[..len]) == crc8_bitwise(0, &data[..len]));
     }
 
     #[kani::proof]
@@ -107,7 +132,7 @@ mod proofs {
         let data: [u8; 4] = kani::any();
         let len: usize = kani::any();
         kani::assume(len <= data.len());
-        assert!(crc16(&data[..len]) == crc16_bitwise(&data[..len]));
+        assert!(crc16(&data[..len]) == crc16_bitwise(0, &data[..len]));
     }
 }
 

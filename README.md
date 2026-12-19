@@ -138,6 +138,8 @@ qy-player = { git = "https://github.com/qybit-lab/qybit", tag = "v0.2.0" }
 cargo build --release -p qybit -p qybit-gui
 ```
 
+每个版本发布前必须通过 [数字保真形式化验证](tasks/FV.md)。本地安装 Kani 0.68.0 后运行 `python3 scripts/verify-formal.py`。
+
 发布的程序用 `dist` 配置构建（在 release 之上做整体链接优化并去掉符号，程序约小三分之一，编译更慢）：`cargo build --profile dist -p qybit -p qybit-gui`，产物在 `target/dist/`（指定 `--target` 时在 `target/<目标>/dist/`）。
 
 Linux 静态程序：

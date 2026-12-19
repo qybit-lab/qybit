@@ -389,17 +389,19 @@ mod tests {
     fn seek_now(r: &ReadAhead, offset: u64) -> bool {
         match r.seek(offset) {
             Some(Ready::Now(ok)) => ok,
-            Some(Ready::Pending) => {
-                let deadline = Instant::now() + Duration::from_secs(10);
-                loop {
-                    if let Ready::Now(ok) = r.poll_seek() {
-                        return ok;
-                    }
-                    assert!(Instant::now() < deadline, "等待定位超时");
-                    std::thread::park_timeout(Duration::from_millis(100));
-                }
-            }
+            Some(Ready::Pending) => poll_seek_now(r),
             None => panic!("没有曲目打开"),
+        }
+    }
+
+    fn poll_seek_now(r: &ReadAhead) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ready::Now(ok) = r.poll_seek() {
+                return ok;
+            }
+            assert!(Instant::now() < deadline, "等待定位超时");
+            std::thread::park_timeout(Duration::from_millis(100));
         }
     }
 
@@ -436,11 +438,15 @@ mod tests {
     struct Gated {
         inner: Cursor<Vec<u8>>,
         gate: Receiver<()>,
+        started: Option<Sender<u64>>,
         seekable: bool,
     }
 
     impl Read for Gated {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if let Some(started) = &self.started {
+                let _ = started.send(self.inner.position());
+            }
             if self.gate.recv().is_err() {
                 return Err(io::Error::other("通道关闭"));
             }
@@ -464,6 +470,7 @@ mod tests {
             Gated {
                 inner: Cursor::new(src.to_vec()),
                 gate: rx,
+                started: None,
                 seekable,
             },
             tx,
@@ -534,12 +541,17 @@ mod tests {
     fn seek_inside_buffer_needs_no_storage_access() {
         let src = data(100_000);
         let r = ReadAhead::new(READ_AHEAD_BYTES);
-        let (g, tx) = gated(&src, true);
+        let (mut g, tx) = gated(&src, true);
+        let (started, reads) = channel();
+        g.started = Some(started);
         assert!(r.open(g).is_ok());
         // 放行一次读取：缓冲里有前 100 000 字节（一块 128 KiB 读完整个文件）。
         assert!(tx.send(()).is_ok());
         let mut buf = [0; 10];
         assert_eq!(read_now(&r, &mut buf).ok(), Some(10));
+        // 第二次 read 确实已进入等待才发起定位，否则工作线程可能先处理定位请求。
+        assert_eq!(reads.recv_timeout(Duration::from_secs(10)), Ok(0));
+        assert_eq!(reads.recv_timeout(Duration::from_secs(10)), Ok(100_000));
         // 之后不再放行：缓冲内的定位与读取都不访问读取器。
         assert!(matches!(r.seek(50_000), Some(Ready::Now(true))));
         assert_eq!(read_now(&r, &mut buf).ok(), Some(10));
@@ -548,10 +560,9 @@ mod tests {
         assert!(matches!(r.seek(100_000), Some(Ready::Now(true))));
         // 向后定位需要读取线程执行：它正卡在下一次读取里，读取返回（此处为结尾）后才定位。
         assert!(matches!(r.seek(20), Some(Ready::Pending)));
-        std::thread::sleep(Duration::from_millis(20));
         assert!(matches!(r.poll_seek(), Ready::Pending));
         let _ = tx.send(());
-        assert!(seek_now(&r, 20));
+        assert!(poll_seek_now(&r));
         let _ = tx.send(());
         assert_eq!(read_now(&r, &mut buf).ok(), Some(10));
         assert_eq!(buf, src[20..30]);

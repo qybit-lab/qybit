@@ -1,0 +1,25 @@
+name: formal
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  kani:
+    name: Kani 数字保真
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo install --locked kani-verifier --version 0.68.0
+      - run: cargo kani setup
+      - name: RFC 边界回归与 PCM 实际打包
+        run: cargo test --locked -p qy-codec-flac -p qy-pcm-format
+      - name: 全部证明与 FV 清单
+        run: python3 scripts/verify-formal.py

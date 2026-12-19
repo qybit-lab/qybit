@@ -1,6 +1,4 @@
-# M2 T5：验证加强（Kani 有界证明、cargo-mutants 变异测试）。
-# 每周运行一次，也可手动运行；不在每次提交时运行，不阻塞提交。记录与存活变异的处理见
-# docs/m2-t5-verification.md。工具版本锁定。
+# 定时及手动执行的依赖扫描与变异测试。Kani 已由 formal.yml 和 CI 强制执行。
 name: verify
 
 on:
@@ -32,22 +30,6 @@ jobs:
             (cd "$d" && cargo audit) || status=1
           done
           exit $status
-
-  # Kani：pack 单样本放置、CRC-8/16、WAV 与 FLAC 头部、AIFF 80 位采样率。证明失败即作业失败。
-  kani:
-    name: Kani 证明
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup show
-      - run: cargo install --locked kani-verifier --version 0.68.0
-      - run: cargo kani setup
-      - name: 运行全部证明
-        run: |
-          for c in qy-pcm-format qy-codec-flac qy-codec-wav qy-codec-aiff; do
-            echo "== $c"
-            (cd "crates/$c" && cargo kani)
-          done
 
   # cargo-mutants：逐 crate 运行，结果作为构件上传。存活变异中有已分析的等价变异，
   # 因此存活不使作业失败；新的存活项按文档的流程逐个处理（补测试或说明为等价）。

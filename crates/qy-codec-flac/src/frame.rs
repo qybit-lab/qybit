@@ -14,8 +14,8 @@
 //!   wasted bits 标志与一元码 k−1（§9.2.2），侧声道多 1 位（§9.2.3，32 位源的侧声道为 33 位）。
 //! - LPC §9.2.6：精度字段 0b1111 无效，右移量为负无效。
 //! - 残差 §9.2.7：编码方法 00 Rice（4 位参数）、01 Rice2（5 位参数），1x 保留；
-//!   分区阶数须整除块大小，且首分区样本数不少于预测阶数；参数全 1 为 escape：
-//!   5 位原始位宽，0 表示全零；残差须能以 32 位有符号数表示。
+//!   分区数须整除块大小，每区样本数须大于预测阶数；参数全 1 为 escape：
+//!   5 位原始位宽，0 表示全零；残差绝对值 ≤ 2^31−1。兼容边界见下文。
 //! - 帧尾 §9.3：零填充到字节边界（须为 0），CRC-16。
 //! - 解相关 §9.2.3 / §4.2：left/side、side/right、mid/side。
 
@@ -236,6 +236,25 @@ fn decode_inner(
     }
 
     // ---- CRC 通过后才解相关并写出交错 PCM ----
+    interleave(ws, pcm, block_size, ch, assign, bits)?;
+    *ops += block_size as u64;
+    Ok(Decoded {
+        len: body_len + 2,
+        block_size,
+        variable,
+        number,
+    })
+}
+
+/// 从各声道的连续工作区恢复最终交错样本，调用前已检查两块缓冲的容量。
+fn interleave(
+    ws: &[i64],
+    pcm: &mut [i32],
+    block_size: usize,
+    ch: usize,
+    assign: Assign,
+    bits: u32,
+) -> Result<(), FrameError> {
     let (a, rest) = ws.split_at(block_size);
     let second = rest.get(..block_size);
     for i in 0..block_size {
@@ -261,13 +280,7 @@ fn decode_inner(
         pcm[i * 2] = l as i32;
         pcm[i * 2 + 1] = r as i32;
     }
-    *ops += block_size as u64;
-    Ok(Decoded {
-        len: body_len + 2,
-        block_size,
-        variable,
-        number,
-    })
+    Ok(())
 }
 
 /// 解码一个子帧到 `out`（长度为块大小）。
@@ -348,6 +361,23 @@ fn subframe(
     Ok(())
 }
 
+// RFC 9639 §9.2.7 要求 per > order。保留原有的等号兼容行为（首分区无残差）。
+fn partition_size(block: usize, porder: u32, order: usize) -> Result<usize, FrameError> {
+    let per = block >> porder;
+    if !block.is_multiple_of(1usize << porder) || per < order {
+        return bad(FlacError::BadPartitionOrder);
+    }
+    Ok(per)
+}
+
+// §9.2.7.3 排除 −2^31 这一残差。对非标准文件保持原有兼容，PCM 样本本身可以取 i32::MIN。
+fn unfold(u: u64) -> Result<i64, FrameError> {
+    if u > u64::from(u32::MAX) {
+        return bad(FlacError::ResidualOverflow);
+    }
+    Ok(((u >> 1) as i64) ^ -((u & 1) as i64))
+}
+
 /// 残差解码（§9.2.7），写入 `out[order..]`。
 fn residual(b: &mut Bits<'_>, order: usize, out: &mut [i64]) -> Result<(), FrameError> {
     let block = out.len();
@@ -358,10 +388,7 @@ fn residual(b: &mut Bits<'_>, order: usize, out: &mut [i64]) -> Result<(), Frame
     };
     let porder = b.read(4)?;
     let parts = 1usize << porder;
-    let per = block >> porder;
-    if !block.is_multiple_of(parts) || per < order {
-        return bad(FlacError::BadPartitionOrder);
-    }
+    let per = partition_size(block, porder, order)?;
     let escape = (1u32 << param_bits) - 1;
     let mut idx = order;
     for p in 0..parts {
@@ -381,11 +408,7 @@ fn residual(b: &mut Bits<'_>, order: usize, out: &mut [i64]) -> Result<(), Frame
                 }
                 let low = b.read(param)?;
                 let u = (q << param) | u64::from(low);
-                if u > u64::from(u32::MAX) {
-                    return bad(FlacError::ResidualOverflow);
-                }
-                // zigzag：0, -1, 1, -2, …；u ≤ 2^32−1 时结果在 i32 范围内。
-                *s = ((u >> 1) as i64) ^ -((u & 1) as i64);
+                *s = unfold(u)?;
             }
         }
         idx += n;
@@ -896,7 +919,7 @@ mod tests {
         assert_eq!(run(&f, &p, 16).0, bad_with(FlacError::BadSubframe));
     }
 
-    /// 残差分区（§9.2.7）：首分区样本数等于预测阶数合法（该分区为空），小于时拒绝。
+    /// 残差分区（§9.2.7）：标准要求严格大于。等于时兼容（该分区为空），小于时拒绝。
     #[test]
     fn partition_size_versus_order() {
         let p = params(44_100, 1, 16);
@@ -932,7 +955,7 @@ mod tests {
         assert_eq!(run(&f, &p, 16).0, bad_with(FlacError::BadPartitionOrder));
     }
 
-    /// 残差 zigzag 值的上界（§9.2.7.1）：u = 2^32 − 1（即 −2^31）合法，2^32 溢出。
+    /// 残差 zigzag（§9.2.7.3）：标准上限 2^32 − 2，再大 1 兼容，再大 2 溢出。
     #[test]
     fn residual_value_limit() {
         let p = params(44_100, 1, 32);
@@ -948,6 +971,11 @@ mod tests {
                 w.put(low, 30);
             })
         };
+        for (low, expected) in [((1 << 30) - 3, -i32::MAX), ((1 << 30) - 2, i32::MAX)] {
+            let (r, pcm) = run(&one(3, low), &p, 16);
+            assert!(r.is_ok(), "{r:?}");
+            assert_eq!(pcm[0], expected);
+        }
         let (r, pcm) = run(&one(3, (1 << 30) - 1), &p, 16);
         assert!(r.is_ok(), "{r:?}");
         assert_eq!(pcm[0], i32::MIN);
@@ -957,3 +985,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(kani)]
+mod proofs;
