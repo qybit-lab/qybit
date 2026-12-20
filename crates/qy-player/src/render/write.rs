@@ -240,7 +240,6 @@ impl<A: WriteApi> Loop<'_, A> {
 
     /// 在 `room` 帧可写空间内尽量写入队列中的完整帧。
     fn fill(&mut self, report: &mut RenderReport, room: u32) -> Result<Fill, ApiError> {
-        let ba = self.cfg.block_align;
         let mut out = Fill {
             frames: 0,
             full: room == 0,
@@ -248,39 +247,8 @@ impl<A: WriteApi> Loop<'_, A> {
         };
         let mut left = room as usize;
         while left > 0 {
-            let api = &mut *self.api;
-            let mut outcome = None;
-            let committed = self
-                .consumer
-                .consume_contiguous(left, |bytes| {
-                    let given = bytes.len() / ba.max(1);
-                    let r = api.write(bytes);
-                    let done = match r {
-                        Ok(Written::Frames(k)) => (k as usize).min(given),
-                        _ => 0,
-                    };
-                    outcome = Some((r, given));
-                    done
-                })
-                .unwrap_or(0);
-            let Some((result, given)) = outcome else {
-                break; // 队列已空
-            };
-            report.packets += 1;
-            match result? {
-                Written::Frames(_) => {
-                    report.valid(self.ctl, committed as u64);
-                    out.frames += committed as u64;
-                    left -= committed;
-                    if committed < given {
-                        out.full = true;
-                        break;
-                    }
-                }
-                Written::Xrun { missing_frames } => {
-                    out.xrun = Some(missing_frames);
-                    break;
-                }
+            if !self.write_once(report, &mut out, &mut left)? {
+                break;
             }
         }
         if left == 0 {
@@ -290,6 +258,52 @@ impl<A: WriteApi> Loop<'_, A> {
             self.ctl.space_freed(self.consumer.available_frames());
         }
         Ok(out)
+    }
+
+    /// 尝试提交一个连续片段。仅当设备完整接收时继续取下一段。
+    #[inline]
+    fn write_once(
+        &mut self,
+        report: &mut RenderReport,
+        out: &mut Fill,
+        left: &mut usize,
+    ) -> Result<bool, ApiError> {
+        let ba = self.cfg.block_align;
+        let api = &mut *self.api;
+        let mut outcome = None;
+        let committed = self
+            .consumer
+            .consume_contiguous(*left, |bytes| {
+                let given = bytes.len() / ba.max(1);
+                let r = api.write(bytes);
+                let done = match r {
+                    Ok(Written::Frames(k)) => (k as usize).min(given),
+                    _ => 0,
+                };
+                outcome = Some((r, given));
+                done
+            })
+            .unwrap_or(0);
+        let Some((result, given)) = outcome else {
+            return Ok(false); // 队列已空
+        };
+        report.packets += 1;
+        match result? {
+            Written::Frames(_) => {
+                report.valid(self.ctl, committed as u64);
+                out.frames += committed as u64;
+                *left -= committed;
+                if committed < given {
+                    out.full = true;
+                    return Ok(false);
+                }
+            }
+            Written::Xrun { missing_frames } => {
+                out.xrun = Some(missing_frames);
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn xrun(&mut self, report: &mut RenderReport, missing_frames: u32) -> Result<(), ApiError> {
@@ -642,3 +656,6 @@ mod tests {
         assert_eq!(inserted, r.paused_frames * ba as u64);
     }
 }
+
+#[cfg(any(kani, test))]
+mod proofs;

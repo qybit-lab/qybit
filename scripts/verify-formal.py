@@ -17,7 +17,11 @@ COMPOSED = {
 
 # 最少数量包括 M2 的旧证明。FV 的必跑项还逐个核对完整名称。
 REQUIRED = {
-    "qy-codec-flac": (30, {
+    "qy-codec-flac": (38, {
+        *(f"continuity::proofs::{name}" for name in (
+            "retry_prefix", "retry_limit", "adjacent", "eof_release", "eof_length",
+            "seek_reset", "seek_hit", "seek_sequential",
+        )),
         *COMPOSED,
         "bits::proofs::read_window",
         "bits::proofs::unary_and_padding",
@@ -43,6 +47,11 @@ REQUIRED = {
     }),
     "qy-codec-wav": (4, set()),
     "qy-codec-aiff": (1, set()),
+    "qy-core": (1, {"engine::proofs::drain_handshake"}),
+    "qy-player": (2, {
+        "render::write::proofs::ring_wrap",
+        "render::write::proofs::short_commit",
+    }),
 }
 
 
@@ -50,13 +59,13 @@ def check(crate, log):
     minimum, names = REQUIRED[crate]
     ran = set(re.findall(r"^Checking harness (\S+)\.\.\.$", log, re.M))
     passed = log.splitlines().count("VERIFICATION:- SUCCESSFUL")
-    if crate == "qy-codec-flac":
-        blocks = re.split(r"^Checking harness (\S+)\.\.\.$", log, flags=re.M)
-        for name, block in zip(blocks[1::2], blocks[2::2]):
-            stubs = re.findall(r"^ +- Stub: (.+)$", block, re.M)
-            expected = ["crate::bits::Bits::read->crate::bits::Bits::field"] if name in COMPOSED else []
-            if [item.replace(" ", "") for item in stubs] != expected:
-                raise SystemExit(f"{name} 使用的替换与证明契约不符 {stubs}")
+    blocks = re.split(r"^Checking harness (\S+)\.\.\.$", log, flags=re.M)
+    for name, block in zip(blocks[1::2], blocks[2::2]):
+        stubs = re.findall(r"^ +- Stub: (.+)$", block, re.M)
+        composed = crate == "qy-codec-flac" and name in COMPOSED
+        expected = ["crate::bits::Bits::read->crate::bits::Bits::field"] if composed else []
+        if [item.replace(" ", "") for item in stubs] != expected:
+            raise SystemExit(f"{name} 使用的替换与证明契约不符 {stubs}")
     if names - ran:
         raise SystemExit(f"{crate} 缺少证明 {sorted(names - ran)}")
     if passed < minimum or passed != len(ran) or (

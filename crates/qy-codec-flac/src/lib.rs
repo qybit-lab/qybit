@@ -931,7 +931,7 @@ impl FlacDecoder {
             // 声明的总样本数已解满：此后解不出帧的字节不属于码流（见 `trailing_data`）。
             let complete = info.total_samples != 0 && self.decoded_samples == info.total_samples;
             // 未达门槛且未 EOF：不重新解析。
-            if !eof && avail.len() < self.retry_at {
+            if self.awaiting_input(avail.len(), eof) {
                 return Ok(Progress {
                     consumed: pos,
                     status: Status::NeedInput,
@@ -954,74 +954,99 @@ impl FlacDecoder {
             }
             #[cfg(not(any(test, feature = "test-metrics")))]
             let _ = (attempt.bits, attempt.sample_ops);
+
             match attempt.result {
-                Ok(d) => {
-                    if *self.blocking.get_or_insert(d.variable) != d.variable {
-                        return self.fail(FlacError::StreamMismatch);
+                Ok(d) => match self.accept_frame(d, info.params.channels as usize) {
+                    Err(e) => return self.fail(e),
+                    Ok(0) => used += d.len,
+                    Ok(frames) => {
+                        return Ok(Progress {
+                            consumed: pos + d.len,
+                            status: Status::Frames(frames),
+                        });
                     }
-                    if self.expected_number.is_some_and(|n| n != d.number) {
-                        return self.fail(FlacError::FrameNumberMismatch);
-                    }
-                    self.expected_number = next_number(&d);
-                    #[cfg(any(test, feature = "test-metrics"))]
-                    {
-                        self.metrics.frames += 1;
-                    }
-                    if self.nominal.is_none() {
-                        self.nominal = Some((d.len, d.block_size));
-                    }
-                    self.retry_at = 0;
-                    self.decoded_samples += d.block_size as u64;
-                    let ch = info.params.channels as usize;
-                    let drop = usize::try_from(self.skip)
-                        .unwrap_or(usize::MAX)
-                        .min(d.block_size);
-                    self.skip -= drop as u64;
-                    if drop == d.block_size {
-                        self.start = 0;
-                        self.end = 0;
-                        used += d.len;
-                        continue;
-                    }
-                    self.start = drop * ch;
-                    self.end = d.block_size * ch;
-                    return Ok(Progress {
-                        consumed: pos + d.len,
-                        status: Status::Frames(d.block_size - drop),
-                    });
-                }
+                },
                 Err(frame::FrameError::Bad(_)) if complete => return self.end_with_trailing(pos),
                 Err(frame::FrameError::Bad(e)) => return self.fail(e),
                 Err(frame::FrameError::Incomplete) => {
-                    #[cfg(any(test, feature = "test-metrics"))]
-                    {
-                        self.metrics.incomplete_attempts += 1;
-                    }
-                    let n = slice.len();
-                    // 码流已完整，其后的字节到窗口装满或源结束也凑不成一帧：不属于码流。
-                    if complete && (eof || n >= window) {
-                        return self.end_with_trailing(pos);
-                    }
-                    // 窗口之外还有数据：帧超出窗口容量，不是截断（即使已到 EOF）。
-                    if avail.len() > window {
-                        return self.fail(FlacError::FrameTooLarge);
-                    }
-                    if eof {
-                        return self.fail(FlacError::Truncated);
-                    }
-                    if n >= window {
-                        return self.fail(FlacError::FrameTooLarge);
-                    }
-                    // STREAMINFO 声明的最大帧长度不可信，只作提示：实际以窗口容量为界。
-                    // 这里 n ≥ 1（输入非空），翻倍后必然比 n 大。
-                    self.retry_at = n.saturating_mul(2).min(window);
-                    return Ok(Progress {
-                        consumed: pos,
-                        status: Status::NeedInput,
-                    });
+                    return self.incomplete_frame(pos, avail.len(), eof, complete);
                 }
             }
         }
+    }
+
+    // 校验帧连续性并发布未被定位预滚丢弃的 PCM。返回零表示整帧跳过，继续当前调用。
+    fn accept_frame(&mut self, d: frame::Decoded, ch: usize) -> Result<usize, FlacError> {
+        if *self.blocking.get_or_insert(d.variable) != d.variable {
+            return Err(FlacError::StreamMismatch);
+        }
+        if self.expected_number.is_some_and(|n| n != d.number) {
+            return Err(FlacError::FrameNumberMismatch);
+        }
+        self.expected_number = next_number(&d);
+        #[cfg(any(test, feature = "test-metrics"))]
+        {
+            self.metrics.frames += 1;
+        }
+        if self.nominal.is_none() {
+            self.nominal = Some((d.len, d.block_size));
+        }
+        self.retry_at = 0;
+        self.decoded_samples += d.block_size as u64;
+
+        let drop = usize::try_from(self.skip)
+            .unwrap_or(usize::MAX)
+            .min(d.block_size);
+        self.skip -= drop as u64;
+        if drop == d.block_size {
+            self.start = 0;
+            self.end = 0;
+        } else {
+            self.start = drop * ch;
+            self.end = d.block_size * ch;
+        }
+        Ok(d.block_size - drop)
+    }
+
+    fn awaiting_input(&self, available: usize, eof: bool) -> bool {
+        !eof && available < self.retry_at
+    }
+
+    fn incomplete_frame(
+        &mut self,
+        pos: usize,
+        available: usize,
+        eof: bool,
+        complete: bool,
+    ) -> Result<Progress, DecodeError> {
+        #[cfg(any(test, feature = "test-metrics"))]
+        {
+            self.metrics.incomplete_attempts += 1;
+        }
+        let window = self.cap.input_window;
+        let n = available.min(window);
+
+        // 码流已完整，其后的字节到窗口装满或源结束也凑不成一帧：不属于码流。
+        if complete && (eof || n >= window) {
+            return self.end_with_trailing(pos);
+        }
+        // 窗口之外还有数据：帧超出窗口容量，不是截断（即使已到 EOF）。
+        if available > window {
+            return self.fail(FlacError::FrameTooLarge);
+        }
+        if eof {
+            return self.fail(FlacError::Truncated);
+        }
+        if n >= window {
+            return self.fail(FlacError::FrameTooLarge);
+        }
+        // STREAMINFO 声明的最大帧长度不可信，只作提示：实际以窗口容量为界。
+        // 这里 n ≥ 1（输入非空），翻倍后必然比 n 大。
+        self.retry_at = n.saturating_mul(2).min(window);
+        Ok(Progress {
+            consumed: pos,
+            status: Status::NeedInput,
+        })
     }
 
     // ---- S1 定位 ----
@@ -1511,3 +1536,6 @@ mod proofs {
         }
     }
 }
+
+#[cfg(any(kani, test))]
+mod continuity;
