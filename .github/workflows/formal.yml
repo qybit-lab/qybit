@@ -17,11 +17,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup show
+      - run: cargo fmt --manifest-path tools/fv-loom/Cargo.toml -- --check
       - run: cargo install --locked kani-verifier --version 0.68.0
       - run: cargo kani setup
-      - name: RFC 边界、实际打包、分块定位与渲染排空
+      - name: RFC 边界、实际打包、分块定位与播放器回归
         run: |
           cargo test --locked -p qy-codec-flac -p qy-pcm-format -p qy-core
-          cargo test --locked -p qy-player --lib render::write::
-      - name: 全部证明与 FV 清单
+          cargo test --locked -p qy-player --lib -- --test-threads=1
+      - name: Kani 证明、Loom 并发模型与 FV 清单
         run: python3 scripts/verify-formal.py

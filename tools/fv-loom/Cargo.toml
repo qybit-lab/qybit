@@ -1,0 +1,16 @@
+[package]
+name = "qy-fv-loom"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# 只供主机模型检查，不进入发行工作区或应用依赖图。
+[workspace]
+
+[dependencies]
+qy-core = { path = "../../crates/qy-core" }
+loom = "=0.7.2"
+qy-pcm-format = { path = "../../crates/qy-pcm-format", features = ["ring"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(kani)'] }

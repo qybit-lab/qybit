@@ -231,3 +231,29 @@ fn split_frame_retry() {
         }
     }
 }
+
+// FV-22。归还消费端后从 16 位切换至 24 位。新帧跨越队尾。
+#[cfg(kani)]
+#[kani::proof]
+#[kani::unwind(10)]
+fn device_epoch() {
+    use qy_pcm_format::ring::RingError;
+    let (mut p, mut c) = queue(8);
+    let old: [u8; 4] = kani::any();
+    let new: [u8; 6] = kani::any();
+    assert!(p.push_frames(&old) == Ok(1));
+    let Ok(next) = DeviceFormat::wasapi(96_000, 2, 24, 24) else {
+        panic!()
+    };
+    let stale = u64::from(kani::any::<bool>());
+    assert!(reconfigure_for(&mut p, &mut c, &next, 0, stale) == Err(RingError::StaleGeneration));
+    assert!(c.available_frames() == 1 && c.frame_bytes() == 4 && p.frame_bytes() == 4);
+    assert!(c.generation() == 1 && p.generation() == 1);
+    assert!(reconfigure_for(&mut p, &mut c, &next, 0, 2).is_ok());
+    assert!(c.available_frames() == 0 && c.frame_bytes() == 6 && p.frame_bytes() == 6);
+    assert!(c.generation() == 2 && p.generation() == 2);
+    assert!(p.push_frames(&new) == Ok(1));
+    let mut actual = [0; 6];
+    assert!(c.pop_frames(&mut actual) == Ok(1));
+    assert!(actual == new && c.available_frames() == 0);
+}

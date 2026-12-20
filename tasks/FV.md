@@ -2,26 +2,27 @@
 
 ## 版本验收
 
-每个发布候选提交必须通过 CI 的 Kani 数字保真作业及常规测试，发布标签必须指向通过的提交。
+每个发布候选提交必须通过 CI 的 Kani 数字保真作业（含 Loom）及常规测试，发布标签必须指向通过的提交。
 CI 在每次 push（含标签）和 PR 上调用 [formal.yml](../.github/workflows/formal.yml)，
 Windows、Linux 和 MCU 的发行构件作业依赖证明成功。证明失败、超时、漏编、数量下降到下限以下都阻止生成这些构件。
 GitHub 网页手工创建 Release 仍由维护者控制，工作流本身不能禁止直接创建标签。
 保留每周和手动重跑。没有使用 GitHub 发布权限，也不改变版本规则。
 
-在仓库根目录使用 rust-toolchain.toml 固定的开发工具链和 Linux x86_64 运行：
+在仓库根目录使用 rust-toolchain.toml 固定的开发工具链、Python 3.11 以上和 Linux x86_64 运行：
 
 ```sh
 cargo install --locked kani-verifier --version 0.68.0
 cargo kani setup
 cargo test --locked -p qy-codec-flac -p qy-pcm-format -p qy-core
-cargo test --locked -p qy-player --lib render::write::
+cargo test --locked -p qy-player --lib -- --test-threads=1
 python3 scripts/verify-formal.py
 ```
 
-六个 crate 的最低证明数分别为 FLAC 38、PCM 34、WAV 4、AIFF 1、核心调度 1、播放器 2，合计 80。
-[脚本](../scripts/verify-formal.py)同时核对三批新增的 47 个证明名称、每次运行的成功数及 Kani 退出状态。
+六个 crate 的最低证明数分别为 FLAC 38、PCM 34、WAV 4、AIFF 1、核心调度 3、播放器 4，合计 84。
+[脚本](../scripts/verify-formal.py)同时核对四批新增的 51 个证明名称、每次运行的成功数及 Kani 退出状态。
+随后逐名核对独立运行的 5 个 Loom 模型。任一模型漏跑、被忽略、被过滤或失败，整项验收失败。
 升级工具时同时审查日志格式。禁止关掉展开检查或为了通过而缩小输入域。
-验证入口仅由 `cfg(kani)` 编译，回归用例仅在 `cfg(test)` 中；不增加生产依赖、诊断线程或播放时的校验。
+Kani 入口仅由 `cfg(kani)` 编译，回归用例在 `cfg(test)` 中。Loom 使用独立工作区和锁文件。生产构建不增加依赖、诊断线程或播放时的校验。
 
 ## FV-01～06 证明契约
 
@@ -91,3 +92,28 @@ python3 scripts/verify-formal.py
 - [核心](../crates/qy-core/src/engine/proofs.rs) 从已停止生产的状态开始，解码器和投递端若再次被调用立即失败。假设宿主只在收到排空请求且设备确已排空后发出 DeviceDrained。未证明宿主一定响应。
 - [队列和渲染](../crates/qy-player/src/render/write/proofs.rs) 使用生产队列及短写代码。另用设备测试替身运行完整渲染循环，第一次接受 0、1 或 2 帧，之后每次接受 1 帧，最后一次有效提交之后才允许排空。对双声道 16、24、32 位各帧内回绕点，拒收首帧一次，再次借出必须完全一致。
 - Kani 按单线程顺序语义检查原子操作。上述证明覆盖给定的操作序列，未证明并发内存序、所有环形队列容量、MCU 的静态队列、整包后端、系统混音或物理设备的 Bit-perfect。
+
+## FV-19～24 播放边界和并发
+
+本批增加 4 个 Kani 证明和 5 个 Loom 模型。两类结果分别统计。Kani 使用生产函数，无函数替换。Loom 只在临时副本上替换原子类型。
+
+| 项目 | 入口 | 前提与通过标准 |
+|---|---|---|
+| FV-19 切歌与定位 | [generation_barrier](../crates/qy-core/src/engine/proofs.rs) | 从有 2 帧待交付的状态开始，旧代次任意，包含计数回绕。调用核心 stop 后切换曲目或从任意 u64 帧重新开始。旧 PCM 不可取，解码器重置，输入窗口失效。新读操作复用相同请求号时，旧代次拿不到写入区，十种旧事件均返回 Stale。旧 Output 也不能释放新一代的样本。 |
+| FV-20 并发队列 | [publish_before_eof、reuse_after_read](../tools/fv-loom/tests/concurrency.rs) | 两线程、唯一 4 字节槽位。生产端先写可见性标记和完整帧再发布 EOF。观察到 EOF 必须能读取末帧，单独读到帧也必须看到标记。消费端在归还槽位前记录读取完成，生产端获准覆盖时必须能看到它。没有首轮成功的操作在 join 后重试，核对字节和余量。 |
+| FV-21 暂停、恢复、停止与 EOF | [pause_resume_eof、stop_during_drain](../tools/fv-loom/tests/concurrency.rs) | 真实整包循环，每包 2 帧，队列 1 帧，排空 1 包。暂停、EOF、恢复与首包竞争，首次设备事件前完成恢复。必须实际覆盖暂停静音、未见 EOF 的欠载、正常尾包三条路径，音乐只送一次。另检查停止分别在 0、1、2 包后生效及正常排空，未提交的帧仍在队列。 |
+| FV-22 设备换代 | [device_epoch](../crates/qy-player/src/render/write/proofs.rs)、[late_old_control](../tools/fv-loom/tests/concurrency.rs) | 8 字节队列，48 kHz/16 位切至 96 kHz/24 位，双声道。拒绝倒退和相同代次，成功重配清除任意旧帧。跨队尾的新帧逐字节一致。并发模型检查归还消费端后同格式重开，旧控制对象的迟到暂停、停止和计数不得污染新流。 |
+| FV-23 整包与尾部 | [packet_tail](../crates/qy-player/src/render/packet/proofs.rs) | 双声道 16 位，任意 4 字节帧，设备预填非零字节。枚举暂停、EOF 标志。请求和释放必须配对、同为 2 帧且标志为零。未暂停时有效前缀逐字节保留，剩余字节全零。区分暂停、欠载和曲尾，只有正常尾包进入排空。 |
+| FV-24 有效帧时钟 | [media_clock](../crates/qy-core/src/engine/proofs.rs)、packet_tail | 两曲各 1～2³² 帧，第一曲起点为任意 u64，枚举不超过累计入队量的队列深度。用剩余量独立推算曲目和位置，检查定位起点、跨曲临界点、饱和及队列不动时暂停不推进。渲染报告及共享计数只累计有效帧。 |
+
+### 并发模型复验
+
+单独运行 `python3 tools/fv-loom/verify.py`。首次运行需下载锁定的测试依赖。Loom 0.7.2（MIT）只用于探索线程交错和内存序。脚本从 Cargo 元数据定位与主仓库一致的 rtrb 0.4.0，在临时目录将其 head/tail 游标与生产 RenderControl 中的原子类型换为 Loom 类型，保留生产操作和内存序。脚本复核实际解析的依赖路径，随后离线运行。版本或插桩位置变化须重新审查。原工作区、Cargo 缓存中的源码及发行锁文件均不改写。
+
+可见性标记使用 Relaxed，不为测试补充同步。FV-20 和 FV-21 另在每轮结束时记录实际走过的分支，缺少必测分支会失败。无随机种子，不用定时睡眠，不允许环境变量限制探索。模型有明确线程数、操作次数与设备事件边界。Loom 未跟踪 rtrb 内部裸指针数据访问和生命周期引用计数，没有证明任意长度并发、内存安全或调度公平性。
+
+### 交叉回归和边界
+
+- [播放器](../crates/qy-player/src/player.rs)用真实宿主启动、停止和回收渲染线程。消费端未归还时重配置必须返回 ConsumerBusy。归还后保留的 3 帧在重配时丢弃，旧控制引用与新流隔离，第二个设备只收到新文件的首帧及静音。另运行原有的定位、切歌、格式切换和暂停恢复回归。
+- [整包循环](../crates/qy-player/src/render/packet.rs)按 96 kHz 双声道 16、24、32 位，分别检查 0～16 帧、每包 8 帧的 51 个组合。覆盖空队列、全部尾部余数、整包、跨包与两个排空包。队列输入为已打包字节，逐字节核对输出，检查静音与有效帧分别计数。
+- 旧事件隔离以代次仍可区分为前提。新流只在旧线程归还唯一消费端后启动。时钟代表软件队列已消费的帧，可能包含设备内尚未发声的帧。以上不验证设备驱动、系统回调撤销时机、系统混音或物理端的 Bit-perfect。

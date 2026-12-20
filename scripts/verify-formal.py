@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""运行全部 Kani 证明。防止漏编译、误过滤或零用例成功。"""
+"""运行全部 Kani 证明和 Loom 模型。防止漏编译、误过滤或零用例成功。"""
 
 from pathlib import Path
 import re
@@ -47,8 +47,14 @@ REQUIRED = {
     }),
     "qy-codec-wav": (4, set()),
     "qy-codec-aiff": (1, set()),
-    "qy-core": (1, {"engine::proofs::drain_handshake"}),
-    "qy-player": (2, {
+    "qy-core": (3, {
+        "engine::proofs::drain_handshake",
+        "engine::proofs::generation_barrier",
+        "engine::proofs::media_clock",
+    }),
+    "qy-player": (4, {
+        "render::packet::proofs::packet_tail",
+        "render::write::proofs::device_epoch",
         "render::write::proofs::ring_wrap",
         "render::write::proofs::short_commit",
     }),
@@ -90,7 +96,8 @@ def main():
         if result.returncode:
             sys.exit(result.returncode)
         total += check(crate, result.stdout)
-    print(f"FV 通过，共 {total} 个证明")
+    subprocess.run([sys.executable, ROOT / "tools/fv-loom/verify.py"], cwd=ROOT, check=True)
+    print(f"FV 通过，共 {total} 个 Kani 证明，Loom 模型全部通过")
 
 
 if __name__ == "__main__":

@@ -1158,6 +1158,81 @@ mod tests {
         }
     }
 
+    // FV-22。使用真实的宿主启停过程。旧流即使已经停止，join 前也不能重配。
+    #[test]
+    fn device_change_reclaims_consumer_and_detaches_old_signals() {
+        let mut b = backend(&ALL, FakeDevice::Packet);
+        let mut res = res_or_panic();
+        let mut player = Player {
+            backend: &mut b,
+            res: &mut res,
+            source: &mut Files(&[]),
+            pending: None,
+            active: None,
+            report: PlaybackReport::default(),
+            ctl: PlayControl {
+                on_line: &mut |_| {},
+                stop: None,
+                commands: None,
+                first: 0,
+                on_status: None,
+            },
+            count: 0,
+            last_status: None,
+            draining: false,
+            formats: Default::default(),
+        };
+        let Ok(first) = SourceFormat::new(44_100, 2, 16) else {
+            panic!()
+        };
+        let Ok(second) = SourceFormat::new(88_200, 2, 24) else {
+            panic!()
+        };
+        let Some(format) = player.open_device(&first) else {
+            panic!()
+        };
+        let Some(active) = &player.active else {
+            panic!()
+        };
+        let old = Arc::clone(&active.ctl);
+        let queued = &data_chunk(&fixture("pcm16_stereo_44k.wav"))[..12];
+        assert_eq!(player.res.engine.sink_mut().push_frames(queued), Ok(3));
+        old.stop.store(true, Ordering::Release);
+        player.start_if_pending();
+        assert_eq!(
+            player.res.configure_ring(&format),
+            Err(crate::HostError::ConsumerBusy)
+        );
+        assert_eq!(player.res.engine.sink().generation(), 1);
+        player.finish_stream(true);
+        assert!(old.ended.load(Ordering::Acquire));
+        assert_eq!(
+            player.res.consumer.as_ref().map(|c| c.available_frames()),
+            Some(3)
+        );
+
+        assert!(player.open_device(&second).is_some());
+        let Some(active) = &player.active else {
+            panic!()
+        };
+        let new = Arc::clone(&active.ctl);
+        assert!(!Arc::ptr_eq(&old, &new));
+        assert_eq!(player.res.engine.sink().generation(), 2);
+        let next = &data_chunk(&fixture("pcm24_stereo_large.wav"))[..6];
+        assert_eq!(player.res.engine.sink_mut().push_frames(next), Ok(1));
+        old.pause.store(true, Ordering::Release);
+        old.valid_frames.fetch_add(99, Ordering::Relaxed);
+        assert!(!new.pause.load(Ordering::Acquire) && !new.stop.load(Ordering::Acquire));
+        player.finish_stream(false);
+        assert!(new.ended.load(Ordering::Acquire));
+        assert_eq!(new.valid_frames.load(Ordering::Acquire), 1);
+        assert_eq!(player.report.protocol_errors, 0);
+        let outputs = player.backend.outputs();
+        assert_eq!(outputs.len(), 2);
+        assert_eq!(outputs[0].report.end, RenderEnd::Stopped);
+        check_output(&outputs[1], next);
+    }
+
     #[test]
     fn format_change_drains_then_reopens() {
         let names = [

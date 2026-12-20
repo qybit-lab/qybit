@@ -189,6 +189,9 @@ impl<A: PacketApi> Loop<'_, A> {
     }
 }
 
+#[cfg(kani)]
+mod proofs;
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -229,6 +232,43 @@ mod tests {
             drain_packets: 2,
             event_timeout_ms: 2000,
             silence: f.silence_frame(),
+        }
+    }
+
+    // FV-23/24。空包、所有尾部余数、恰好整包和跨包，含两个排空包。
+    #[test]
+    fn integer_packet_clock_excludes_all_silence() {
+        for bits in [16, 24, 32] {
+            let f = fmt(96_000, 2, bits, bits);
+            let width = usize::from(f.block_align());
+            let (mut p, mut c) = ring(&f, 768_000);
+            for frames in 0..=16 {
+                let bytes: Vec<_> = (0..frames * width).map(|i| (i + 1) as u8).collect();
+                assert_eq!(p.push_frames(&bytes), Ok(frames));
+                let ctl = RenderControl::default();
+                ctl.eof.store(true, Ordering::Release);
+                let mut api = FakeApi::new(8, width, WaitMode::Scripted(Box::new(|_| {})));
+                let r = render(
+                    &mut api,
+                    &mut FakePriority::default(),
+                    &mut c,
+                    &ctl,
+                    cfg(8, &f),
+                );
+                check_calls(&api.calls, 8);
+                assert_eq!(r.end, RenderEnd::Drained);
+                assert_eq!(&api.rendered[..bytes.len()], &bytes);
+                assert!(api.rendered[bytes.len()..].iter().all(|b| *b == 0));
+                let packets = (frames as u64).div_ceil(8).max(1);
+                assert_eq!(r.packets, packets + 2);
+                assert_eq!(r.valid_frames, frames as u64);
+                assert_eq!(ctl.valid_frames.load(Ordering::Acquire), frames as u64);
+                assert_eq!(r.tail_fill_frames, packets * 8 - frames as u64);
+                assert_eq!(r.drain_frames, 16);
+                assert_eq!(r.underrun_frames + r.paused_frames, 0);
+                assert_eq!(api.rendered.len(), r.packets as usize * 8 * width);
+                assert_eq!(c.available_frames(), 0);
+            }
         }
     }
 
