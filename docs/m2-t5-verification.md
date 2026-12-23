@@ -38,7 +38,7 @@ CI：`.github/workflows/verify.yml` 每周一与手动运行 Kani 与 cargo-muta
 
 ### 3.1 运行方式
 
-`.cargo/mutants.toml` 排除 Kani 证明（`proofs::` 模块不是测试），并且不复制被 `.gitignore` 忽略的文件（否则子目录中的 `target` 会占满构建目录的磁盘）。
+`.cargo/mutants.toml` 排除 Kani 证明（`proofs::` 模块不是测试；拆成独立文件的 `proofs.rs`、`proofs/*.rs` 按路径排除，只在测试和 Kani 下编译的 `qy-codec-flac/src/continuity.rs` 同样排除），并且不复制被 `.gitignore` 忽略的文件（否则子目录中的 `target` 会占满构建目录的磁盘）。CI（verify.yml）中 `qy-core` 与 `qy-codec-flac` 各分 3 片（`--shard`）运行，单片控制在 300 分钟上限以内。
 
 | crate | 命令 | 测试范围 |
 | --- | --- | --- |

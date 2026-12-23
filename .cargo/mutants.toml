@@ -1,5 +1,8 @@
 # M2 T5：cargo-mutants 配置（cargo-mutants 27.1.0）。
-# Kani 证明（cfg(kani) 的 proofs 模块）不是测试，变异它们没有意义。
+# Kani 证明（cfg(kani) 的 proofs 模块）不是测试，变异它们没有意义。exclude_re 只对写在
+# 同一文件里的 `mod proofs { … }` 生效；拆成独立文件（proofs.rs、proofs/*.rs）的证明按路径排除。
+# continuity.rs 只在 cfg(any(kani, test)) 下编译，同样不是正式代码。
 exclude_re = ["proofs::"]
+exclude_globs = ["**/proofs.rs", "**/proofs/**/*.rs", "crates/qy-codec-flac/src/continuity.rs"]
 # 不复制被 .gitignore 忽略的文件（子目录中的 target、fuzz 语料），否则构建目录会占满磁盘。
 gitignore = true
