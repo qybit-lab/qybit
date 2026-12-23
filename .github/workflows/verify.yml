@@ -44,7 +44,7 @@ jobs:
           - name: qy-pcm-format
             args: -p qy-pcm-format --features ring,static-queue --test-package qy-pcm-format --test-package qy-player --test-package qy-host-alsa --test-package qy-host-wasapi
           # qy-core 的测试范围含模拟、嵌入式宿主与播放器（约 2 分钟一轮）：基线只构建本 crate，
-          # 自动超时偏短，须显式给出；约 250 个变异分 3 片，单片约 1.5 小时。
+          # 自动超时偏短，须显式给出；约 485 个变异分 3 片，单片约 45 分钟（2026-12 实测）。
           - name: qy-core-1
             args: -p qy-core --test-package qy-core --test-package qy-host-sim --test-package qy-host-embedded --test-package qy-player --timeout 400 --shard 0/3
           - name: qy-core-2
@@ -55,8 +55,14 @@ jobs:
           # 只用本 crate 的测试时，WAV、FLAC 的 identify 变异全部存活。
           - name: qy-codec-wav
             args: -p qy-codec-wav --test-package qy-codec-wav --test-package qy-codec-auto
-          - name: qy-codec-flac
-            args: -p qy-codec-flac --features static-cell,test-metrics --test-package qy-codec-flac --test-package qy-codec-auto
+          # qy-codec-flac 约 1100 个变异，一轮测试约 1 分钟，-j 2 下整体约 4.5 小时，贴近 300 分钟上限
+          # （2026-12-21 曾超时取消），分 3 片，单片约 1.5 小时。
+          - name: qy-codec-flac-1
+            args: -p qy-codec-flac --features static-cell,test-metrics --test-package qy-codec-flac --test-package qy-codec-auto --shard 0/3
+          - name: qy-codec-flac-2
+            args: -p qy-codec-flac --features static-cell,test-metrics --test-package qy-codec-flac --test-package qy-codec-auto --shard 1/3
+          - name: qy-codec-flac-3
+            args: -p qy-codec-flac --features static-cell,test-metrics --test-package qy-codec-flac --test-package qy-codec-auto --shard 2/3
           - name: qy-codec-auto
             args: -p qy-codec-auto
     steps:
