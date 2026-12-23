@@ -56,7 +56,7 @@ jobs:
           - name: qy-codec-wav
             args: -p qy-codec-wav --test-package qy-codec-wav --test-package qy-codec-auto
           # qy-codec-flac 约 1100 个变异，一轮测试约 1 分钟，-j 2 下整体约 4.5 小时，贴近 300 分钟上限
-          # （2026-12-21 曾超时取消），分 3 片，单片约 1.5 小时。
+          # （2026-12-21 曾超时取消），分 3 片；按代码顺序切分，实测 68、158、17 分钟（2026-12-23）。
           - name: qy-codec-flac-1
             args: -p qy-codec-flac --features static-cell,test-metrics --test-package qy-codec-flac --test-package qy-codec-auto --shard 0/3
           - name: qy-codec-flac-2
