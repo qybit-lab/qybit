@@ -1,0 +1,7 @@
+<svg role="img" aria-labelledby="t" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="1024" height="1024">
+  <title id="t">qybit-lab</title>
+  <rect width="100" height="100" rx="0" fill="#FFFFFF"/>
+  <path d="M27.18 31.82 A20 20 0 0 1 65.82 31.82" fill="none" stroke="#006BB4" stroke-width="9"/>
+  <path d="M70.17 30.66 A24.5 24.5 0 0 1 71.00 37.00 L71.00 73.00 L62.00 73.00 L62.00 55.97 A24.5 24.5 0 0 1 22.83 30.66 L31.53 32.99 A15.5 15.5 0 1 0 61.47 32.99 Z" fill="#C61826"/>
+  <circle cx="66.5" cy="81" r="5.5" fill="#D9A21B"/>
+</svg>
