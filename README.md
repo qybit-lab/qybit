@@ -1,5 +1,3 @@
-<p align="center"><img src="docs/logo/qybit-lab-icon.svg" alt="qybit-lab 标识" width="120"></p>
-
 # QyBit
 
 QyBit 是用 Rust 编写的本地音频播放器，用来把音频文件里的样本原样送到声卡。它在 Windows 上以 WASAPI 独占模式输出，在 Linux 上直接打开 ALSA 硬件设备，不经过系统混音器，不重采样，不改变位深，也不做任何音量缩放或音效处理。设备不能按原格式播放时，QyBit 会说明原因并停止，而不是悄悄转换后继续播放。
